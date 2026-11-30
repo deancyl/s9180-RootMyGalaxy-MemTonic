@@ -1,3 +1,22 @@
+## [v2.0.4] - 2026-11-30 (versionCode=74, vc74)
+
+### 5 天全量日志排雷与顺应三星官方调度升级
+- **修复 `camera_guard_off` 息屏永远无法退出的 P0 级 Bug（`fluency_shield.sh`）**：
+  - 旧版将相机退出判定完全包裹在 `if [ "$_idle_screen" -eq 0 ]` 内，导致亮屏触发相机/扫码/人脸解锁后 15 秒内息屏时，`cam_state=1` 与 `camera_active.flag` 滞留数小时（实测最长 2 小时 45 分钟），连坐阻断 `fluency_shield` 息屏 `sleep 20` 休眠、`idle_compact`、`ss_heap_probe` 与 `perfhal_sentinel`。
+  - 现改为屏幕切入息屏时立即自动收尾 `camera_guard_off`（还原 `ionice -c 2 -n 4` 并删除 `camera_active.flag`）。
+- **升级三段式零风险高通 `PerfHAL` 自愈（`mt_lib.sh` / `memtonic.sh` / `fluency_shield.sh` / `webroot/index.html`）**：
+  - 将 `perfhal_sentinel` 彻底脱离 `CAMERA_ACTIVE_FLAG` 阻塞，独立每 5 分钟增量检测 `ANDR-PERF-MPCTL:E`；发现耗尽（增量 `>=3`）后亮屏仅打标 `$RUN/perfhal_pending.flag` 与限频通知（绝不擅自亮屏重启 HAL）；
+  - `fluency_shield.sh` 在屏幕切入息屏后 5 秒内自动接管待修标记（复核稳定息屏、非相机、非通话后平滑执行 `stop/start perf-hal-2-3` 并用原子锁防并发）；
+  - 同步新增 `memtonic.sh recycle_perfhal` 与 WebUI 手动兜底按钮。
+- **顺势启用 Linux 原生 MGLRU 热工作集防抖保护（`mt_lib.sh` / `memtonic.sh` / `uninstall.sh`）**：
+  - 在本机已启用 MGLRU（`lru_gen/enabled=0x0003`）的前提下，启动时备份原值并运行时写入 `/sys/kernel/mm/lru_gen/min_ttl_ms=1000`，在不关闭 8GB RAM Plus、不改任何系统分区的前提下保护 1 秒内热工作集免受换页抖动；`stop` 与卸载自动还原原值 `0`，重启自动归零。
+- **做减法顺应三星官方调度**：
+  - `FR-9 前台护盾` 改为默认关闭的极高阈值应急开关（`$RUN/fr9_extreme.enable`，默认关闭交还三星 `/top-app` + `/sf` + WALT；WebUI 按需开启后门槛为 `mem PSI >= 35%` 或 `cpu PSI >= 60%`，并修复进程退出时漏记 `shield_deactivate` 的配对缺陷）；
+  - 截屏哨兵改为纯避让标志，取消前台 `renice -10`；
+  - `idle_compact` 维持保守物理底线不与高通官方 `procomp`/`appcompact` 抢活，并增加单息屏周期跳过日志节流防刷屏；30 分钟堆探测遇相机活跃时改为下一轮重试而不再整轮丢弃。
+
+---
+
 ## [v2.0.3] - 2026-11-25 (versionCode=73, vc73)
 
 ### 34.5 小时卡顿真机审计与精准修复

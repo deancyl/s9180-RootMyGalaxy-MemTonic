@@ -1,11 +1,11 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.3（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.4（SM-S9180 内存与异常主守护）
 #
-# v2.0.3 审计修复与闭环加固：
-# 1. 修复 screen_off() 背光节点盲缓存回归（prioritize panel0-backlight + max_brightness>0 + dumpsys 交叉验证）；
-# 2. 新增高通 PerfHAL Perflock 请求池耗尽哨兵与息屏平滑重建 (perf-hal-2-3 + 时间戳去重 + 6h 冷却)；
-# 3. 修复夜间深度息屏碎片规整条件（连续息屏>=30min + 冷却>=6h + compact_fail/kswapd_growth + Swap>=4GB + MemFree>=256MB & MemAvailable>=1.5GB）；
-# 4. 严格维持全生命周期零 drop_caches、零杀进程、零改写 CPU 频率红线。
+# v2.0.4 顺应三星官方调度与精准排雷：
+# 1. 启用 Linux 内核原生 MGLRU 热工作集防抖保护 (min_ttl_ms=1000，stop/卸载自动还原原厂 0，不关 RAM Plus)；
+# 2. 升级三段式零风险 PerfHAL 自愈（独立 5 分钟增量检测打标 + 息屏 5 秒内平滑重建 + WebUI 手动兜底）；
+# 3. 修复 30 分钟堆探测与 PerfHAL 巡检受相机标志连坐丢轮缺陷，息屏压实跳过日志增加单周期节流；
+# 4. 严格维持全生命周期零 drop_caches、零杀进程、零修改系统分区红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -37,7 +37,10 @@ maintenance() {
   case "$_mf_free" in ''|*[!0-9]*) _mf_free=0;; esac
   case "$_mf_avail" in ''|*[!0-9]*) _mf_avail=0;; esac
   if [ "$_mf_free" -lt 262144 ] || [ "$_mf_avail" -lt 1572864 ]; then
-    logx S "[$tag] 跳过息屏压实 free_kb=$_mf_free avail_kb=$_mf_avail msg=物理空闲低于256MB或可用低于1.5GB_防高失败率规整停顿"
+    if [ "$tag" != "on_demand_pressure" ] || [ "${_compact_skip_logged:-0}" -eq 0 ]; then
+      [ "$tag" = "on_demand_pressure" ] && _compact_skip_logged=1
+      logx S "[$tag] 跳过息屏压实 free_kb=$_mf_free avail_kb=$_mf_avail msg=物理空闲低于256MB或可用低于1.5GB_防高失败率规整停顿"
+    fi
     return 0
   fi
   if ! mkdir "$LOCK" 2>/dev/null; then
@@ -89,40 +92,23 @@ perfhal_sentinel() {
   [ "$_ph_last" = "$_ph_res" ] && _ph_last=""
   [ -n "$_ph_last" ] && echo "$_ph_last" > "$PERFHAL_TS_FILE" 2>/dev/null
 
-  [ "$_ph_cnt" -ge 3 ] || return 0
-  logx W "warn=perflock_exhausted count=$_ph_cnt msg=高通PerfHAL请求池耗尽_交互提频失效"
+  if [ "$_ph_cnt" -ge 3 ]; then
+    echo "count=$_ph_cnt ts=$(date '+%Y-%m-%d %H:%M:%S')" > "$PERFHAL_PENDING_FLAG" 2>/dev/null
+    logx W "warn=perflock_exhausted count=$_ph_cnt msg=高通PerfHAL请求池耗尽_已标记待锁屏自动重建"
 
-  _ph_alert_last=0
-  [ -r "$PERFHAL_ALERT_TS" ] && IFS= read -r _ph_alert_last < "$PERFHAL_ALERT_TS" 2>/dev/null
-  case "$_ph_alert_last" in ''|*[!0-9]*) _ph_alert_last=0;; esac
-  [ "$_ph_now" -lt "$_ph_alert_last" ] && _ph_alert_last=0
-  if [ $((_ph_now - _ph_alert_last)) -ge 21600 ]; then
-    echo "$_ph_now" > "$PERFHAL_ALERT_TS" 2>/dev/null
-    notify_alert perfhal "MemTonic: 高通 PerfHAL Perflock 请求池耗尽(${_ph_cnt}次)，交互提频已失效，息屏后将自动温和重建"
+    _ph_alert_last=0
+    [ -r "$PERFHAL_ALERT_TS" ] && IFS= read -r _ph_alert_last < "$PERFHAL_ALERT_TS" 2>/dev/null
+    case "$_ph_alert_last" in ''|*[!0-9]*) _ph_alert_last=0;; esac
+    [ "$_ph_now" -lt "$_ph_alert_last" ] && _ph_alert_last=0
+    if [ "$_ph_alert_last" -eq 0 ] || [ $((_ph_now - _ph_alert_last)) -ge 21600 ]; then
+      echo "$_ph_now" > "$PERFHAL_ALERT_TS" 2>/dev/null
+      notify_alert perfhal "MemTonic: 高通 PerfHAL 请求池耗尽(${_ph_cnt}次)，锁屏数秒即自动无感重建（也可在 WebUI 手动清池）"
+    fi
   fi
 
-  if screen_off; then
-    _ph_rec_last=0
-    [ -r "$PERFHAL_RECYCLE_TS" ] && IFS= read -r _ph_rec_last < "$PERFHAL_RECYCLE_TS" 2>/dev/null
-    case "$_ph_rec_last" in ''|*[!0-9]*) _ph_rec_last=0;; esac
-    [ "$_ph_now" -lt "$_ph_rec_last" ] && _ph_rec_last=0
-    if [ $((_ph_now - _ph_rec_last)) -ge 21600 ]; then
-      _old_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _old_phpid=${_old_phpid%% *}
-      stop perf-hal-2-3 >/dev/null 2>&1
-      sleep 1
-      start perf-hal-2-3 >/dev/null 2>&1
-      sleep 1
-      _new_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _new_phpid=${_new_phpid%% *}
-      if [ -z "$_new_phpid" ] || [ "$_new_phpid" = "$_old_phpid" ]; then
-        killall vendor.qti.hardware.perf-hal-service >/dev/null 2>&1
-        sleep 2
-        _new_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _new_phpid=${_new_phpid%% *}
-      fi
-      if [ -n "$_new_phpid" ] && [ "$_new_phpid" != "$_old_phpid" ]; then
-        echo "$_ph_now" > "$PERFHAL_RECYCLE_TS" 2>/dev/null
-        date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
-        logx A "act=perfhal_recycled old_pid=${_old_phpid:-NA} new_pid=$_new_phpid msg=息屏温和重建PerfHAL释放请求池"
-      fi
+  if [ -f "$PERFHAL_PENDING_FLAG" ] && screen_off && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
+    if ! in_voice_call; then
+      perfhal_recycle_now daemon_idle 0
     fi
   fi
   return 0
@@ -150,6 +136,7 @@ idle_compact_maybe() {
   maintenance on_demand_pressure
   if [ "${_MAINT_DID_COMPACT:-0}" -eq 1 ]; then
     last_compact_ts=$_ic_now
+    _compact_skip_logged=0
     _ic_cf_after=$(compact_fail_now)
     case "$_ic_cf_after" in ''|*[!0-9]*) _ic_cf_after=$_ic_cf_now;; esac
     last_compact_fail=$_ic_cf_after
@@ -328,6 +315,15 @@ restart)
   fi
   exit 0
   ;;
+recycle_perfhal)
+  if perfhal_recycle_now manual 1; then
+    echo "PerfHAL 已平滑重建，请求池已释放。"
+    exit 0
+  else
+    echo "PerfHAL 重建未生效，请检查状态。"
+    exit 1
+  fi
+  ;;
 stop)
   p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
   if alive "$p"; then
@@ -392,8 +388,21 @@ check_staged_rollback
 env_baseline
 check_rollback_disarm
 storm_restore_pending session_start
-rm -rf "$STORM_FLAG" 2>/dev/null
+rm -rf "$STORM_FLAG" "$PERFHAL_LOCK" 2>/dev/null
 restore_all_rogue
+
+_cur_boot_id=""
+[ -r /proc/sys/kernel/random/boot_id ] && IFS= read -r _cur_boot_id < /proc/sys/kernel/random/boot_id 2>/dev/null
+_prev_boot_id=""
+[ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
+if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
+  echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" 2>/dev/null
+fi
+[ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
+
+# 顺势启用 Linux 原生 MGLRU 热工作集防抖保护（仅运行时内存态，stop/卸载自动还原原值）
+mglru_apply
 
 # 启动即备份一次无障碍服务，确保自愈备份立即就绪
 _a11y_init=$(settings get secure enabled_accessibility_services 2>/dev/null)
@@ -416,12 +425,15 @@ IFS='. ' read -r _init_ts _ < /proc/uptime 2>/dev/null
 case "$_init_ts" in ''|*[!0-9]*) _init_ts=$(date +%s);; esac
 last_health_ts=$_init_ts
 last_ss_probe_ts=$_init_ts
+last_perfhal_ts=$((_init_ts - 240))
+[ "$last_perfhal_ts" -lt 0 ] && last_perfhal_ts=0
 last_rogue_ts=$_init_ts
 last_rogue_scan_ts=$_init_ts
 last_compact_ts=0
 last_compact_fail=$(compact_fail_now)
 case "$last_compact_fail" in ''|*[!0-9]*) last_compact_fail=0;; esac
 kswapd_growth_seen=0
+_compact_skip_logged=0
 _sc_off_since=0
 last_kswapd_cpu=0
 ss_heap_high_count=0
@@ -429,15 +441,6 @@ last_tick=""
 
 last_sspid=$(pidof system_server 2>/dev/null); last_sspid=${last_sspid%% *}
 touch "$DROPBOX_STATE" 2>/dev/null
-_cur_boot_id=""
-[ -r /proc/sys/kernel/random/boot_id ] && IFS= read -r _cur_boot_id < /proc/sys/kernel/random/boot_id 2>/dev/null
-_prev_boot_id=""
-[ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
-if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
-  echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" 2>/dev/null
-fi
-[ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
 # 主循环：亮屏 60 秒 / 息屏 300 秒零 fork 轻节拍
 while true; do
@@ -448,6 +451,7 @@ while true; do
     sleep 300
   else
     _sc_off_since=0
+    _compact_skip_logged=0
     sleep 60
   fi
 
@@ -519,43 +523,48 @@ while true; do
   fi
 
   # ---------------------------------------------------------
+  # 2b. 每 5 分钟（独立巡检，不受 CAMERA_ACTIVE_FLAG 阻塞）：高通 PerfHAL 耗尽哨兵
+  # ---------------------------------------------------------
+  if [ $((now_s - last_perfhal_ts)) -ge 300 ]; then
+    last_perfhal_ts=$now_s
+    perfhal_sentinel "$now_s"
+  fi
+
+  # ---------------------------------------------------------
   # 3. 每 30 分钟（且非 CAMERA_ACTIVE_FLAG 时）：Dalvik Java 堆只读预警
   # ---------------------------------------------------------
-  if [ $((now_s - last_ss_probe_ts)) -ge 1800 ]; then
+  if [ $((now_s - last_ss_probe_ts)) -ge 1800 ] && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
     last_ss_probe_ts=$now_s
-    if [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
-      ss_heap_probe 30min
-      _cur_heap=$(cat "$SS_HEAP_KB_FILE" 2>/dev/null)
-      case "$_cur_heap" in ''|*[!0-9]*) _cur_heap=0;; esac
-      if [ "$_cur_heap" -ge 450560 ]; then
-        ss_heap_high_count=$((ss_heap_high_count + 1))
-        if [ "$ss_heap_high_count" -ge 2 ]; then
-          _rb_cnt=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
-          case "$_rb_cnt" in ''|*[!0-9]*) _rb_cnt=0;; esac
-          if [ "$_rb_cnt" -eq 0 ]; then
-            echo "advised=$(date '+%m-%d %H:%M:%S') reason=ss_heap_high heap_kb=$_cur_heap" > "$RUN/soft_reboot_advised.flag" 2>/dev/null
-            notify_alert advise "MemTonic: system_server Java堆持续过高($(( _cur_heap / 1024 ))MB)——建议择机手动软重启"
-            logx W "warn=ss_heap_high heap_kb=$_cur_heap streak=$ss_heap_high_count suggest=soft_reboot"
-          else
-            echo "heap_kb=$_cur_heap rollback_count=$_rb_cnt ts=$(date '+%m-%d %H:%M:%S')" > "$RUN/reboot_suppressed.flag" 2>/dev/null
-            logx W "warn=ss_heap_high heap_kb=$_cur_heap note=suppressed_due_to_rollback"
-          fi
-        fi
-      else
-        ss_heap_high_count=0
-        if [ -f "$RUN/soft_reboot_advised.flag" ]; then
-          case "$(cat "$RUN/soft_reboot_advised.flag" 2>/dev/null)" in
-            *reason=ss_heap_high*)
-              rm -f "$RUN/soft_reboot_advised.flag" 2>/dev/null
-              logx I "act=ss_heap_recovered heap_kb=$_cur_heap msg=Java堆回落_软重启建议已撤除"
-              ;;
-          esac
+    ss_heap_probe 30min
+    _cur_heap=$(cat "$SS_HEAP_KB_FILE" 2>/dev/null)
+    case "$_cur_heap" in ''|*[!0-9]*) _cur_heap=0;; esac
+    if [ "$_cur_heap" -ge 450560 ]; then
+      ss_heap_high_count=$((ss_heap_high_count + 1))
+      if [ "$ss_heap_high_count" -ge 2 ]; then
+        _rb_cnt=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
+        case "$_rb_cnt" in ''|*[!0-9]*) _rb_cnt=0;; esac
+        if [ "$_rb_cnt" -eq 0 ]; then
+          echo "advised=$(date '+%m-%d %H:%M:%S') reason=ss_heap_high heap_kb=$_cur_heap" > "$RUN/soft_reboot_advised.flag" 2>/dev/null
+          notify_alert advise "MemTonic: system_server Java堆持续过高($(( _cur_heap / 1024 ))MB)——建议择机手动软重启"
+          logx W "warn=ss_heap_high heap_kb=$_cur_heap streak=$ss_heap_high_count suggest=soft_reboot"
+        else
+          echo "heap_kb=$_cur_heap rollback_count=$_rb_cnt ts=$(date '+%m-%d %H:%M:%S')" > "$RUN/reboot_suppressed.flag" 2>/dev/null
+          logx W "warn=ss_heap_high heap_kb=$_cur_heap note=suppressed_due_to_rollback"
         fi
       fi
-      check_staged_rollback
-      check_rollback_disarm
-      perfhal_sentinel "$now_s"
+    else
+      ss_heap_high_count=0
+      if [ -f "$RUN/soft_reboot_advised.flag" ]; then
+        case "$(cat "$RUN/soft_reboot_advised.flag" 2>/dev/null)" in
+          *reason=ss_heap_high*)
+            rm -f "$RUN/soft_reboot_advised.flag" 2>/dev/null
+            logx I "act=ss_heap_recovered heap_kb=$_cur_heap msg=Java堆回落_软重启建议已撤除"
+            ;;
+        esac
+      fi
     fi
+    check_staged_rollback
+    check_rollback_disarm
   fi
 
   # ---------------------------------------------------------

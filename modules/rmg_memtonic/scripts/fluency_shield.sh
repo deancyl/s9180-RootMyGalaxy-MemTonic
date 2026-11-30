@@ -1,12 +1,11 @@
 #!/system/bin/sh
-# fluency_shield.sh —— RMG MemTonic v2.0.3 前台护盾 (FR-9) + Universal Camera Guard + Screenshot Sentinel
+# fluency_shield.sh —— RMG MemTonic v2.0.4 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
 #
-# v2.0.2 极速省电与闭环重构：
-# 1. 0-fork 单调秒：IFS='. ' read -r _tick_ts _ < /proc/uptime 彻底替代 date +%s；
-# 2. 息屏短路休眠：息屏且无相机/无护盾/无截屏时 sleep 20 深度休眠，跳过全量轮询；
-# 3. 截屏哨兵 0-fork 时间戳比对：[ "$sc_dir" -nt "$RUN/sc_dir.ref" ]，消除每 5s 穿透 FUSE 扫盘；
-# 4. 前台护盾温和提权：门槛收紧为 mem PSI >= 15% (1500) 或 cpu PSI >= 35% (3500)，
-#    复用 get_top_app_info 零 fork 定位，提权 SurfaceFlinger 与 RenderThread 至 -10（严禁 -15）。
+# v2.0.4 顺应三星官方调度与精准排雷：
+# 1. 修复息屏后 camera_guard_off 永远无法退出的 P0 Bug（息屏即刻收尾并清理 camera_active.flag）；
+# 2. 新增息屏 5 秒内 PerfHAL 无感秒修钩子（发现 perfhal_pending.flag 且非通话/非相机时平滑重建）；
+# 3. 截屏哨兵仅保留避让标志，取消前台 renice 对抗官方调度；
+# 4. FR-9 前台护盾改为默认关闭的极高阈值应急开关（mem PSI >= 35% 或 cpu PSI >= 60%），并补齐进程退出时的还原日志闭环。
 
 _fs_self_dir=${0%/*}
 [ "$_fs_self_dir" = "$0" ] && _fs_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -52,6 +51,24 @@ while true; do
   _idle_screen=0
   if screen_off; then
     _idle_screen=1
+  fi
+
+  # v2.0.4 P0 修复：息屏瞬间自动收尾未退出的相机护航，杜绝 camera_active.flag 滞留数小时
+  if [ "$_idle_screen" -eq 1 ] && [ "$cam_state" -eq 1 ]; then
+    cam_state=0
+    _cam_idle_rounds=0
+    rm -f "$CAMERA_ACTIVE_FLAG" 2>/dev/null
+    [ -n "$_cam_prov_pid" ] && [ -d "/proc/$_cam_prov_pid" ] && ionice -c 2 -n 4 -p "$_cam_prov_pid" 2>/dev/null
+    logx A "act=camera_guard_off pid=${_cam_prov_pid:-NA} reason=screen_off msg=息屏自动收尾_provider还原至prio4"
+    update_module_desc
+  fi
+
+  # v2.0.4 P1 特性：息屏 5 秒内接管 perfhal_pending.flag，确认稳定息屏且非通话后平滑清池
+  if [ "$_idle_screen" -eq 1 ] && [ -f "$PERFHAL_PENDING_FLAG" ] && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
+    sleep 2
+    if screen_off && [ ! -f "$CAMERA_ACTIVE_FLAG" ] && ! in_voice_call; then
+      perfhal_recycle_now screen_off_fast 0
+    fi
   fi
 
   # 息屏深度短路休眠（0 fork、跳过后续全部检测，彻底切断息屏无效轮询）
@@ -109,7 +126,7 @@ while true; do
   fi
 
   # =========================================================
-  # 2. FR-S Screenshot Sentinel (0-fork 目录时间戳检测)
+  # 2. FR-S Screenshot Sentinel (0-fork 目录时间戳检测，仅保留避让标志，不抢占官方前台调度)
   # =========================================================
   if [ -n "$sc_dir" ] && [ "$_idle_screen" -eq 0 ]; then
     if [ "$sc_dir" -nt "$RUN/sc_dir.ref" ]; then
@@ -119,23 +136,7 @@ while true; do
         sc_prev_count=$sc_cur_count
         touch "$SCREENSHOT_ACTIVE_FLAG" 2>/dev/null
         echo $((_tick_ts + 30)) > "$SCREENSHOT_END_TS" 2>/dev/null
-        logx A "act=screenshot_sentinel_on msg=检测到新截屏_启动焦点预护航"
-
-        _sc_tinfo=$(get_top_app_info 2>/dev/null)
-        if [ -n "$_sc_tinfo" ]; then
-          _sc_p=${_sc_tinfo%% *}
-          _sc_pkg=${_sc_tinfo#* }
-          if [ -d "/proc/$_sc_p" ]; then
-            _sc_orig=$(nice_of "$_sc_p")
-            case "$_sc_orig" in ''|*[!0-9-]*) ;; *)
-              if [ "$_sc_orig" -gt -10 ]; then
-                renice -n $((-10 - _sc_orig)) -p "$_sc_p" >/dev/null 2>&1
-                echo "$_sc_p $_sc_orig" > "$RUN/screenshot_fg.bak" 2>/dev/null
-              fi
-              ;;
-            esac
-          fi
-        fi
+        logx A "act=screenshot_sentinel_on msg=检测到新截屏_启动压实避让窗口"
       else
         sc_prev_count=$sc_cur_count
       fi
@@ -147,24 +148,17 @@ while true; do
     [ -r "$SCREENSHOT_END_TS" ] && read -r _sc_end < "$SCREENSHOT_END_TS" 2>/dev/null
     case "$_sc_end" in ''|*[!0-9]*) _sc_end=0;; esac
     if [ "$_tick_ts" -ge "$_sc_end" ]; then
-      rm -f "$SCREENSHOT_ACTIVE_FLAG" "$SCREENSHOT_END_TS" 2>/dev/null
-      if [ -s "$RUN/screenshot_fg.bak" ]; then
-        while read -r _sc_p _sc_orig; do
-          case "$_sc_p" in ''|*[!0-9]*) continue;; esac
-          [ -d "/proc/$_sc_p" ] || continue
-          _sc_cur=$(nice_of "$_sc_p")
-          case "$_sc_cur" in ''|*[!0-9-]*) continue;; esac
-          renice -n $((_sc_orig - _sc_cur)) -p "$_sc_p" >/dev/null 2>&1
-        done < "$RUN/screenshot_fg.bak"
-        rm -f "$RUN/screenshot_fg.bak" 2>/dev/null
-      fi
-      logx A "act=screenshot_sentinel_off msg=截屏预护航窗口结束_优先级已还原"
+      rm -f "$SCREENSHOT_ACTIVE_FLAG" "$SCREENSHOT_END_TS" "$RUN/screenshot_fg.bak" 2>/dev/null
+      logx A "act=screenshot_sentinel_off msg=截屏避让窗口结束"
     fi
   fi
 
   # =========================================================
-  # 3. FR-9 Foreground Shield (温和提权 -10 + 0-fork 解析)
+  # 3. FR-9 Foreground Shield (默认关闭的极高阈值应急开关；顺应三星 /top-app + /sf 官方调度)
   # =========================================================
+  if [ "$_idle_screen" -ne 0 ] || [ ! -f "$FR9_EXTREME_FLAG" ]; then
+    continue
+  fi
   if [ "$_tick_ts" -lt "$shield_cooldown_until" ]; then
     continue
   fi
@@ -202,8 +196,8 @@ while true; do
     done < /proc/pressure/cpu
   fi
 
-  # 门槛：mem PSI >= 1500 (15.00%) 或 cpu PSI >= 3500 (35.00%)
-  if [ "$psi_mem_int" -ge 1500 ] || [ "$psi_cpu_int" -ge 3500 ]; then
+  # 极高应急门槛：mem PSI >= 3500 (35.00%) 或 cpu PSI >= 6000 (60.00%)
+  if [ "$psi_mem_int" -ge 3500 ] || [ "$psi_cpu_int" -ge 6000 ]; then
     is_boosting=1
     _tinfo=$(get_top_app_info 2>/dev/null)
     fg_pid=""; fg_pkg=""
@@ -266,16 +260,20 @@ while true; do
       case "$sf_cur" in ''|*[!0-9-]*) ;;
         *) renice -n $((sf_orig - sf_cur)) -p "$sf_pid" >/dev/null 2>&1;; esac
     fi
-    if [ -n "$fg_pid" ] && [ -n "$fg_orig" ] && [ -d "/proc/$fg_pid" ]; then
-      fg_cur=$(nice_of "$fg_pid")
-      case "$fg_cur" in ''|*[!0-9-]*) ;;
-        *) renice -n $((fg_orig - fg_cur)) -p "$fg_pid" >/dev/null 2>&1;; esac
-      if [ -n "$rt_tid" ] && [ -n "$rt_orig" ] && [ -d "/proc/$fg_pid/task/$rt_tid" ]; then
-        rt_cur=$(nice_of "$rt_tid")
-        case "$rt_cur" in ''|*[!0-9-]*) ;;
-          *) renice -n $((rt_orig - rt_cur)) -p "$rt_tid" >/dev/null 2>&1;; esac
+    if [ -n "$fg_pid" ] && [ -n "$fg_orig" ]; then
+      if [ -d "/proc/$fg_pid" ]; then
+        fg_cur=$(nice_of "$fg_pid")
+        case "$fg_cur" in ''|*[!0-9-]*) ;;
+          *) renice -n $((fg_orig - fg_cur)) -p "$fg_pid" >/dev/null 2>&1;; esac
+        if [ -n "$rt_tid" ] && [ -n "$rt_orig" ] && [ -d "/proc/$fg_pid/task/$rt_tid" ]; then
+          rt_cur=$(nice_of "$rt_tid")
+          case "$rt_cur" in ''|*[!0-9-]*) ;;
+            *) renice -n $((rt_orig - rt_cur)) -p "$rt_tid" >/dev/null 2>&1;; esac
+        fi
+        logx I "event=shield_deactivate pkg=$fg_pkg msg=高压回落_精准还原全部特权"
+      else
+        logx I "event=shield_deactivate pkg=${fg_pkg:-NA} msg=进程已退出_残留已清场"
       fi
-      logx I "event=shield_deactivate pkg=$fg_pkg msg=高压回落_精准还原全部特权"
       update_module_desc
     fi
     rm -f "$RUN/shield_fg.bak" 2>/dev/null

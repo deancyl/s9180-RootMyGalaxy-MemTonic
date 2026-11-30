@@ -205,6 +205,9 @@
   <div class="foldbody">
     <div class="foldhint">保护与状态细节与 8 类保护计数 <button type="button" class="ib" data-info="crisis">i</button></div>
     <div class="kvrow"><span class="k">全域相机护航</span><b id="st_camera_guard" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">MGLRU 热页防抖</span><b id="st_mglru" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">高通 PerfHAL 请求池</span><b id="st_perfhal" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">极端应急护盾 (FR-9)</span><b id="st_fr9" class="mono">--</b></div>
     <div class="kvrow"><span class="k">无障碍自愈备份</span><b id="st_a11y_backup" class="mono">--</b></div>
     <div class="kvrow"><span class="k">系统核心堆最近采样</span><b id="st_probe_paging" class="mono" style="font-size:11px;font-weight:500">--</b></div>
     <div class="grid" id="cards" style="margin-top:10px"></div>
@@ -260,6 +263,20 @@
       <button class="wide" data-act="restart">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
         重新启动保护
+      </button>
+    </div>
+    <div class="oprow">
+      <div class="opdesc" id="fr9_desc">默认关闭以顺应三星官方调度；开启后仅在极端卡顿（mem≥35% 或 cpu≥60%）才介入护航 <button type="button" class="ib" data-info="btn-fr9">i</button></div>
+      <button class="wide" data-act="toggle_fr9" id="btn_fr9">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        切换极端应急护盾
+      </button>
+    </div>
+    <div class="oprow">
+      <div class="opdesc">高通 Perflock 请求池耗尽且暂不便锁屏时，手动平滑重建 perf-hal-2-3 <button type="button" class="ib" data-info="btn-perfhal">i</button></div>
+      <button class="wide" data-act="recycle_perfhal">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        平滑重建 PerfHAL 请求池
       </button>
     </div>
     <div id="msg"></div>
@@ -390,7 +407,7 @@
     refresh: {t:'自动刷新', b:'面板每 30 秒重新读一次状态，只在页面可见时执行，不额外唤醒手机。点「刷新」可立刻重读一次，不改变任何设置。'},
     psi: {t:'内存压力', b:'两个百分比是 PSI（Pressure Stall Information）avg10 读数：前一个表示「有些任务因内存慢下来」的时间占比，后一个表示「全部任务都卡住」的占比。\n数值越高越卡；达到 30% 会标红。数值来自 collect_stats 的 psi_s10 / psi_f10。'},
     heap: {t:'系统核心内存', b:'指 system_server 的 Java 堆占用（MB）。\n采用零 Binder 流式读取 /proc/pid/smaps 中 4 类 Dalvik 匿名堆段。\n阈值：440 预警（安全手动软重启窗口建议）、470 告警、496 OOM 线。\n刻度条按 496MB 归一化。'},
-    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0（退出还原 prio4）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈；\n前台护盾 = mem PSI ≥15% 或 cpu PSI ≥35%，温和提权 -10；\n异常熔断 = 连续 3 轮 ≥150% CPU 且非高换页，温和降权 +10 与 Idle I/O；\n数值来自 collect_stats 与 run/ 状态文件。'},
+    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\nMGLRU 热页防抖 = 运行时将内核 min_ttl_ms 设为 1000ms，保护 1 秒内热工作集免受换页抖动，保留 8GB RAM Plus 且 stop 自动还原 0；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
     counts: {t:'保护记录怎么读', b:'「本周期事件」指本日志周期内 8 类保护动作的累计次数；日志超过 512KB 自动截断后从零重新计数（v1.13.0 起由 256KB 上调）。\n「已触发」表示这一类真的动过；「待命中」表示条件没满足、没做任何调整。下面「每一类具体管什么」保留原始口径与触发条件，供排查用。'},
     constraints: {t:'运行状态与限制', b:'眼镜与蓝牙调度：已将雷鸟 com.rayneo.venus.pub 纳入白名单并实行消费者平权保护，免受任何降权或锁核干预。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
     rollback: {t:'什么是未完成的更新回滚', b:'staged rollback 是系统已下载、等待重启生效的更新回滚会话（state=enabling）。\n此时重启可能触发完整重启并丢失临时 root，因此面板显示「禁止重启」，并抑制自动重启建议。模块绝不代执行任何重启，请先手动核查回滚状态。'},
@@ -399,6 +416,9 @@
     'btn-start': {t:'「开启保护」会做什么', b:'拉起 2 个核心守护并立刻做一次内存整理，约 30 秒。\n技术细节：执行 service.sh 后调用 memtonic.sh optimize，对 Launcher 提权，息屏时执行内存整理。\n若保护已在运行，按钮会被禁用，避免重复启动。'},
     'btn-stop': {t:'「暂停保护」会做什么', b:'让 2 个核心守护全部退出；之前做过的所有优先级调整会原样还原，期间不再有任何护航。\n技术细节：调用 memtonic.sh stop；降权与核亲和约束均会无损还原（FR-RN1 降权状态同步清场）。'},
     'btn-restart': {t:'「重新启动保护」会做什么', b:'先全部停下、再重新拉起 2 个核心守护，约 5-10 秒没有护航；所有调整会原样还原。\n⚠ 24h A/B 基线期重启守护会污染基线，仅在必要时使用。\n技术细节：memtonic.sh stop → service.sh 幂等拉起，不调用阻塞式 restart。'},
+    'btn-fr9': {t:'极端应急护盾 (FR-9 极高阈值开关)', b:'默认关闭，100% 交还三星官方 /top-app、/sf 与 WALT 调度器。\n开启后仅在真正极端卡死临界（mem PSI ≥35% 或 cpu PSI ≥60%）才对前台主线程与 RenderThread 施加 15 秒温和提权 -10，结束后自动无损还原。开关状态持久化在 run/fr9_extreme.enable。'},
+    'btn-perfhal': {t:'平滑重建 PerfHAL 请求池', b:'高通 perf-hal-2-3 长期运行后可能出现 Perflock 请求池耗尽，导致系统提频失效。\n默认在锁屏后 5 秒内自动无感重建；若当前连续亮屏暂不便锁屏，可点此手动触发一次 stop/start perf-hal-2-3。拍照、录像或通话期间请勿手动点击。'},
+    'alert-perfhal': {t:'PerfHAL 请求池已耗尽', b:'高通 ANDR-PERF-MPCTL 持续报 Perflock Submit request limit reached，三星与系统交互提频均已失效。\n按电源键锁屏 5～10 秒即可触发自动无感重建；若暂不便锁屏，也可展开「更多操作」点击「平滑重建 PerfHAL 请求池」。'},
     'btn-refresh': {t:'「刷新」会做什么', b:'立刻重新读取一次状态，不改变任何设置、不动保护进程、不重启任何东西。'},
     'alert-reboot': {t:'关于手动重启', b:'软重启仅为倒数第二手段，模块绝不代执行，须由您手动判断；重启前确认无 staged rollback 活动。\n「trim 两次无效」表示系统两次尝试清理内存都没降下来，通常是真泄漏特征。'},
     'alert-startrejected': {t:'重复启动被拦下', b:'已有存活实例的幂等保护，无需处理。这是正常防重机制，不是故障。'},
@@ -433,8 +453,8 @@
   // [id, kvKey, title, 口径说明, 触发条件的白话描述]
   var CARD_DEFS = [
     ['cam','cam','全域相机','原生相机/三方扫码/人脸识别硬件级极速护航与 I/O 提权次数','0-fork 硬件 ticks 跳变或相机激活'],
-    ['shield','shield','前台护盾','系统高压拥堵时精准护航前台渲染链与主线程的次数','mem PSI ≥15% 或 cpu PSI ≥35%，温和提权 -10'],
-    ['sc','sc','截屏预警','检测到截屏时快速提权前台并避让内存压实的次数','截屏目录产生新图片文件'],
+    ['shield','shield','极端护盾','极端卡顿临界按需护航前台渲染链与主线程的次数（默认关闭）','需在「更多操作」开启，mem PSI ≥35% 或 cpu PSI ≥60%'],
+    ['sc','sc','截屏避让','检测到截屏时开启压实避让窗口的次数（不抢占官方前台调度）','截屏目录产生新图片文件'],
     ['storm','storm','风暴护航','开机启动、框架软重启风暴态平稳过渡及无障碍自愈次数','system_server 重启或无障碍异常'],
     ['rogue','rogue','异常熔断','后台长时间极端高负载/高 I/O 进程温和让步与降级次数','连续 3 轮 ≥150% CPU 且非高换页，温和降权 +10 与 Idle I/O'],
     ['compact','compact','息屏整理','仅在夜间深度息屏且存在碎片/换页承压时安全整理内存的次数','息屏≥30分钟 + 冷却≥6小时 + 碎片失败≥500或换页风暴 + Swap≥4GB + MemFree≥256MB'],
@@ -620,8 +640,40 @@
   }
   /* @pure-functions-end */
 
+  var fr9Enabled = false;
   function renderStatus(kv){
     var running = kv.state === 'running';
+    fr9Enabled = kv.fr9_extreme === '1';
+    var mglruVal = kv.mglru_ttl;
+    var mglruEl = document.getElementById('st_mglru');
+    if (mglruEl){
+      if (mglruVal && mglruVal !== 'NA' && int0(mglruVal) > 0){
+        mglruEl.innerHTML = '<span class="badge b-ok">' + escapeHtml(mglruVal) + ' ms · 已保护</span>';
+      } else if (mglruVal === '0'){
+        mglruEl.innerHTML = '<span class="badge b-mut">0 ms · 原厂关闭</span>';
+      } else {
+        mglruEl.textContent = '--';
+      }
+    }
+    var phEl = document.getElementById('st_perfhal');
+    if (phEl){
+      var phRec = int0(kv.perfhal_recycled);
+      if (kv.perfhal_pending === '1'){
+        phEl.innerHTML = '<span class="badge b-warn">已耗尽 · 锁屏5秒自愈</span>';
+      } else {
+        phEl.innerHTML = '<span class="badge b-ok">正常</span>' + (phRec > 0 ? ' <span class="badge b-mut" style="font-size:10px;padding:1px 6px">已自愈 ' + phRec + ' 次</span>' : '');
+      }
+    }
+    var fr9El = document.getElementById('st_fr9');
+    if (fr9El){
+      fr9El.innerHTML = fr9Enabled
+        ? '<span class="badge b-warn">已开启 · 极高阈值</span>'
+        : '<span class="badge b-ok">已关闭 · 顺应官方调度</span>';
+    }
+    var btnFr9 = document.getElementById('btn_fr9');
+    if (btnFr9){
+      btnFr9.lastChild.nodeValue = fr9Enabled ? ' 关闭极端应急护盾（推荐）' : ' 开启极端应急护盾（极高阈值）';
+    }
     startBlocked = running;                 // P1-2: 幂等保护，避免撞 start_rejected
     setDisabled(busy);
     var sbStart = document.querySelector('button[data-act="start"]');
@@ -824,6 +876,11 @@
       var _stale = function(label, body, age){
         if (body && !isFresh(age, STALE_SEC)) staleRaws.push(label + '（' + agoText(age) + '，已过期）：' + body);
       };
+      if (kv.perfhal_pending === '1') {
+        alerts.push({level:'warn', icon:'⚡', title:'高通 PerfHAL 请求池已耗尽',
+          desc:'系统交互提频暂时受限；按电源键锁屏 5 秒即自动无感重建。',
+          action:'锁屏数秒自动修复，或在「更多操作」手动重建', info:'alert-perfhal', raw:''});
+      }
       if (adv && isFresh(advAge, STALE_SEC)) {
         var at = adviseText(adv);          // P1-3: 按 flag 的 reason= 给出对应解释
         alerts.push({level:'warn', icon:'⚠', title:'建议由你手动重启一次',
@@ -905,6 +962,39 @@
     refresh();
   }
 
+  async function doToggleFr9(){
+    var nextOn = !fr9Enabled;
+    var ok = await confirmBox(nextOn
+      ? '确认开启「极端卡顿应急护盾 (FR-9)」？\n\n开启后仅在 mem PSI ≥35% 或 cpu PSI ≥60% 的极端卡顿临界才对前台温和提权 -10，结束后自动还原。\n\n日常仍以三星官方调度为主。'
+      : '确认关闭「极端卡顿应急护盾 (FR-9)」？\n\n关闭后 100% 顺应三星官方 /top-app 与 /sf 调度，零前台 nice 干预。');
+    if (!ok) return;
+    if (!busyOn(nextOn ? '开启极端护盾' : '关闭极端护盾')) return;
+    var cmd = nextOn ? ('touch ' + BASE + '/run/fr9_extreme.enable') : ('rm -f ' + BASE + '/run/fr9_extreme.enable');
+    var r = await execCmd(cmd, 15000);
+    busyOff();
+    if (r.errno === 0){
+      showMsg(nextOn ? '已开启 FR-9 极端应急护盾（5 秒内生效）。' : '已关闭 FR-9 极端应急护盾（恢复纯官方前台调度）。', 'ok');
+    } else {
+      showMsg('切换失败：' + (r.stderr || ('errno=' + r.errno)), 'err');
+    }
+    refresh();
+  }
+  async function doRecyclePerfhal(){
+    var ok = await confirmBox('确认手动平滑重建高通 PerfHAL（perf-hal-2-3）？\n\n会短暂重启提频 HAL（约 1-2 秒）释放 Perflock 请求池。\n请避免在拍照、录像或通话瞬间执行。');
+    if (!ok) return;
+    if (!busyOn('重建 PerfHAL')) return;
+    showMsg('正在平滑重建 perf-hal-2-3…', '');
+    var r = await execCmd('sh ' + BASE + '/scripts/memtonic.sh recycle_perfhal', 30000);
+    busyOff();
+    var out = (r.stdout || '').trim() || (r.stderr || '').trim();
+    if (r.errno === 0){
+      showMsg(out || 'PerfHAL 已平滑重建。', 'ok');
+    } else {
+      showMsg(out || ('执行失败（errno=' + r.errno + '）'), 'err');
+    }
+    refresh();
+  }
+
   // ---------- 6. 事件委托：按钮无内联 onclick，未定义动作会在 default 报错而非静默失效 ----------
   function onAction(act){
     switch(act){
@@ -912,6 +1002,8 @@
       case 'stop': doStop(); break;
       case 'restart': doRestart(); break;
       case 'refresh': refresh(); break;
+      case 'toggle_fr9': doToggleFr9(); break;
+      case 'recycle_perfhal': doRecyclePerfhal(); break;
       default: showMsg('未知操作：' + act, 'err'); break;
     }
   }

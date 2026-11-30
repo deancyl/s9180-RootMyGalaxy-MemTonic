@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.3)
-MT_VERSION="v2.0.3"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.4)
+MT_VERSION="v2.0.4"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -55,6 +55,15 @@ DROPBOX_STATE=$RUN/dropbox_state.txt
 PERFHAL_TS_FILE=$RUN/perfhal_log_ts.txt
 PERFHAL_RECYCLE_TS=$RUN/perfhal_recycle.ts
 PERFHAL_ALERT_TS=$RUN/perfhal_alert.ts
+PERFHAL_PENDING_FLAG=$RUN/perfhal_pending.flag
+PERFHAL_LOCK=$RUN/perfhal.lock
+
+FR9_EXTREME_FLAG=$RUN/fr9_extreme.enable
+
+MGLRU_ENABLED_NODE=/sys/kernel/mm/lru_gen/enabled
+MGLRU_TTL_NODE=/sys/kernel/mm/lru_gen/min_ttl_ms
+MGLRU_TTL_ORIG=$RUN/mglru_ttl.orig
+MGLRU_TTL_TARGET=1000
 
 CHECK_INTERVAL=60
 STORM_WINDOW=180
@@ -497,12 +506,13 @@ collect_stats() {
     /act=idle_compact/ || /内存压实完成/ {cmp++}
     /event=rollback_disarm/ || /warn=staged_rollback/ {rb++}
     /event=crash_detected/ || /act=mem_blackbox/ {cr++}
-    END { print cam+0, sh+0, sc+0, st+0, ro+0, cmp+0, rb+0, cr+0 }
+    /act=perfhal_recycled/ {ph++}
+    END { print cam+0, sh+0, sc+0, st+0, ro+0, cmp+0, rb+0, cr+0, ph+0 }
   ' "$LOG" 2>/dev/null)
   set -- $_st_cnt
   _st_cam=${1:-0}; _st_shield=${2:-0}; _st_sc=${3:-0}; _st_storm=${4:-0}
-  _st_rogue=${5:-0}; _st_cmp=${6:-0}; _st_rollback=${7:-0}; _st_crash=${8:-0}
-  for _k in _st_cam _st_shield _st_sc _st_storm _st_rogue _st_cmp _st_rollback _st_crash; do
+  _st_rogue=${5:-0}; _st_cmp=${6:-0}; _st_rollback=${7:-0}; _st_crash=${8:-0}; _st_phrec=${9:-0}
+  for _k in _st_cam _st_shield _st_sc _st_storm _st_rogue _st_cmp _st_rollback _st_crash _st_phrec; do
     eval "v=\$$_k"; case "$v" in ''|*[!0-9]*) eval "$_k=0";; esac
   done
   psi_mem_read || P_S10=NA P_F10=NA
@@ -510,7 +520,11 @@ collect_stats() {
   _st_st=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo 2>/dev/null); _st_st=${_st_st:-0}
   _st_sf=$(awk '/^SwapFree:/{print $2}' /proc/meminfo 2>/dev/null); _st_sf=${_st_sf:-0}
   _st_cpsi=$(awk -F'avg10=' '/some/{print $2; exit}' /proc/pressure/cpu 2>/dev/null); _st_cpsi=${_st_cpsi%% *}
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA}"
+  _st_mglru="NA"
+  [ -r "$MGLRU_TTL_NODE" ] && IFS= read -r _st_mglru < "$MGLRU_TTL_NODE" 2>/dev/null
+  [ -f "$PERFHAL_PENDING_FLAG" ] && _st_phpend=1 || _st_phpend=0
+  [ -f "$FR9_EXTREME_FLAG" ] && _st_fr9=1 || _st_fr9=0
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -582,12 +596,91 @@ restore_all_rogue() {
   [ "$_rar" -gt 0 ] && logx I "act=rogue_restore_all restored=$_rar msg=极端CPU降权已全量还原"
 }
 
+mglru_apply() {
+  [ -r "$MGLRU_ENABLED_NODE" ] && [ -w "$MGLRU_TTL_NODE" ] || return 0
+  _mg_en=""; IFS= read -r _mg_en < "$MGLRU_ENABLED_NODE" 2>/dev/null
+  case "$_mg_en" in ''|0|0x0|0x0000) return 0;; esac
+  _mg_cur=""; IFS= read -r _mg_cur < "$MGLRU_TTL_NODE" 2>/dev/null
+  case "$_mg_cur" in ''|*[!0-9]*) return 0;; esac
+  if [ ! -f "$MGLRU_TTL_ORIG" ]; then
+    echo "$_mg_cur" > "$MGLRU_TTL_ORIG" 2>/dev/null
+  fi
+  if [ "$_mg_cur" -lt "$MGLRU_TTL_TARGET" ]; then
+    if echo "$MGLRU_TTL_TARGET" > "$MGLRU_TTL_NODE" 2>/dev/null; then
+      logx A "act=mglru_ttl_set orig=$_mg_cur new=$MGLRU_TTL_TARGET msg=启用MGLRU热工作集防抖保护"
+    fi
+  fi
+  return 0
+}
+
+mglru_restore() {
+  [ -f "$MGLRU_TTL_ORIG" ] || return 0
+  _mg_orig=""; IFS= read -r _mg_orig < "$MGLRU_TTL_ORIG" 2>/dev/null
+  rm -f "$MGLRU_TTL_ORIG" 2>/dev/null
+  case "$_mg_orig" in ''|*[!0-9]*) return 0;; esac
+  if [ -w "$MGLRU_TTL_NODE" ]; then
+    echo "$_mg_orig" > "$MGLRU_TTL_NODE" 2>/dev/null
+    logx I "act=mglru_ttl_restore val=$_mg_orig msg=已还原MGLRU原厂min_ttl_ms基线"
+  fi
+  return 0
+}
+
+in_voice_call() {
+  dumpsys telephony.registry 2>/dev/null | grep -qE 'mCallState=[12]'
+}
+
+perfhal_recycle_now() {
+  _pr_ctx=${1:-auto}
+  _pr_force=${2:-0}
+  _pr_now=0
+  IFS='. ' read -r _pr_now _ < /proc/uptime 2>/dev/null
+  case "$_pr_now" in ''|*[!0-9]*) _pr_now=$(date +%s);; esac
+
+  if [ "$_pr_force" != "1" ]; then
+    _pr_last=0
+    [ -r "$PERFHAL_RECYCLE_TS" ] && IFS= read -r _pr_last < "$PERFHAL_RECYCLE_TS" 2>/dev/null
+    case "$_pr_last" in ''|*[!0-9]*) _pr_last=0;; esac
+    [ "$_pr_now" -lt "$_pr_last" ] && _pr_last=0
+    if [ "$_pr_last" -gt 0 ] && [ $((_pr_now - _pr_last)) -lt 21600 ]; then
+      return 1
+    fi
+  fi
+
+  if ! mkdir "$PERFHAL_LOCK" 2>/dev/null; then
+    return 1
+  fi
+  _old_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _old_phpid=${_old_phpid%% *}
+  stop perf-hal-2-3 >/dev/null 2>&1
+  sleep 1
+  start perf-hal-2-3 >/dev/null 2>&1
+  sleep 1
+  _new_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _new_phpid=${_new_phpid%% *}
+  if [ -z "$_new_phpid" ] || [ "$_new_phpid" = "$_old_phpid" ]; then
+    killall vendor.qti.hardware.perf-hal-service >/dev/null 2>&1
+    sleep 2
+    _new_phpid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _new_phpid=${_new_phpid%% *}
+  fi
+  rm -rf "$PERFHAL_LOCK" 2>/dev/null
+
+  if [ -n "$_new_phpid" ] && [ "$_new_phpid" != "$_old_phpid" ]; then
+    echo "$_pr_now" > "$PERFHAL_RECYCLE_TS" 2>/dev/null
+    date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
+    rm -f "$PERFHAL_PENDING_FLAG" 2>/dev/null
+    logx A "act=perfhal_recycled ctx=$_pr_ctx old_pid=${_old_phpid:-NA} new_pid=$_new_phpid msg=平滑重建PerfHAL释放请求池"
+    update_module_desc
+    return 0
+  fi
+  return 1
+}
+
 restore_all_on_exit() {
   storm_restore_pending manual_stop 2>/dev/null
   camera_guard_restore              2>/dev/null
   shield_fg_restore                 2>/dev/null
   restore_all_rogue                 2>/dev/null
-  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" 2>/dev/null
+  mglru_restore                     2>/dev/null
+  rm -rf "$PERFHAL_LOCK" 2>/dev/null
+  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" 2>/dev/null
   return 0
 }
 

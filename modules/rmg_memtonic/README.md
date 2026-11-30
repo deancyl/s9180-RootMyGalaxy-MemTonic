@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.3 (vc73) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.4 (vc74) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.4 (vc74)（2026-11-30）**：基于 5 天全量运行日志与本机三星官方调度栈核查的「顺应官方调度 + 精准排雷」升级。① **根治 `camera_guard_off` 息屏滞留（P0）**——屏幕切入息屏时自动收尾还原 `camera.provider` I/O 优先级并清除 `camera_active.flag`，杜绝息屏卡死数小时连坐阻塞全模块；② **三段式零风险 `PerfHAL` 自愈**——`memtonic.sh` 独立每 5 分钟增量检测打标（彻底脱离相机标志阻塞），`fluency_shield.sh` 在屏幕刚切入息屏 5 秒内确认非通话/非相机即平滑重建 `perf-hal-2-3`，WebUI 同步提供待修告警与手动兜底入口；③ **顺势启用 Linux 内核原生 MGLRU 热工作集防抖**——运行时设 `/sys/kernel/mm/lru_gen/min_ttl_ms=1000`（保留 8GB RAM Plus 不变，`stop`/卸载自动还原原厂 `0`，零系统分区改动、零变砖风险）；④ **顺应三星官方调度做减法**——`FR-9` 改为默认关闭的极高阈值应急开关（`mem PSI ≥35%` 或 `cpu PSI ≥60%`，WebUI 一键切换，并修齐进程退出时的 `shield_deactivate` 闭环）；截屏哨兵仅保留避让标志不抢占前台 `nice`；`idle_compact` 保留保守门控不与高通 `procomp` 抢活并增加单周期跳过日志节流。
 
 - **v2.0.3 (vc73)（2026-11-25）**：基于 34.5 小时卡顿真机审计的精准治本升级。① **修复 `screen_off()` 误缓存假背光节点（P0）**——在 SM-S9180 上 `/sys/class/backlight/panel` 常年读 `0`（`max_brightness=0`），真实节点为 `panel0-backlight`（`max_brightness=612`）。现改为显式优先 `panel0-backlight` 并校验 `max_brightness > 0` + `dumpsys power` 首次交叉验证，彻底恢复亮屏相机护航、FR-9 前台护盾与极端熔断；② **新增高通 PerfHAL 耗尽哨兵与息屏温和重建**——每 30 分钟时间戳去重检索 `logcat -b main` 中 `ANDR-PERF-MPCTL: Perflock Submit request limit reached`，命中告警并带 6h 冷却通知，息屏期平滑重建 `perf-hal-2-3` 释放请求池；③ **修复夜间深度息屏整理条件**——改为连续息屏 ≥30 分钟 + 冷却 ≥6 小时 +（`compact_fail` 增量 ≥500 或触发过 `kswapd_growth`）+ `SwapUsed ≥ 4 GB` + `MemFree ≥ 256 MB` 且 `MemAvailable ≥ 1.5 GB` 时执行单次 `compact_memory`（全生命周期保持零 `drop_caches`）；④ **WebUI 对齐**——`collect_stats()` 补回 `compact` 计数，更新前端卡片文案与全文件版本至 `v2.0.3 (vc73)`。
 
