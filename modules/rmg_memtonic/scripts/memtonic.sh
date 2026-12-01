@@ -1,11 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.4（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.5（SM-S9180 内存与异常主守护）
 #
-# v2.0.4 顺应三星官方调度与精准排雷：
-# 1. 启用 Linux 内核原生 MGLRU 热工作集防抖保护 (min_ttl_ms=1000，stop/卸载自动还原原厂 0，不关 RAM Plus)；
-# 2. 升级三段式零风险 PerfHAL 自愈（独立 5 分钟增量检测打标 + 息屏 5 秒内平滑重建 + WebUI 手动兜底）；
-# 3. 修复 30 分钟堆探测与 PerfHAL 巡检受相机标志连坐丢轮缺陷，息屏压实跳过日志增加单周期节流；
-# 4. 严格维持全生命周期零 drop_caches、零杀进程、零修改系统分区红线。
+# v2.0.5 基于 25h 实机前后对照的精准纠偏：
+# 1. 彻底撤回 MGLRU min_ttl_ms=1000 主动干预并自动还原三星原厂基线 0（消除 kswapd +54% / allocstall +97% / compact_fail +287% 反效果）；
+# 2. 将三段式 PerfHAL 息屏自动重建冷却由 6h 调优为 2h（7200s），避免池满硬扛 2h 无提频空窗；
+# 3. 保留息屏相机自动收尾、FR-9 极高阈值开关、严格零 drop_caches / 零杀进程 / 零修改系统分区红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -401,8 +400,8 @@ if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
-# 顺势启用 Linux 原生 MGLRU 热工作集防抖保护（仅运行时内存态，stop/卸载自动还原原值）
-mglru_apply
+# v2.0.5: 撤回 MGLRU 主动干预；若从 v2.0.4 升级残留 mglru_ttl.orig，启动即自动还原原厂基线 0
+mglru_restore
 
 # 启动即备份一次无障碍服务，确保自愈备份立即就绪
 _a11y_init=$(settings get secure enabled_accessibility_services 2>/dev/null)

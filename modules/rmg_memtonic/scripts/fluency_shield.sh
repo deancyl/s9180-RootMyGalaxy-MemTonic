@@ -1,11 +1,10 @@
 #!/system/bin/sh
-# fluency_shield.sh —— RMG MemTonic v2.0.4 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
+# fluency_shield.sh —— RMG MemTonic v2.0.5 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
 #
-# v2.0.4 顺应三星官方调度与精准排雷：
-# 1. 修复息屏后 camera_guard_off 永远无法退出的 P0 Bug（息屏即刻收尾并清理 camera_active.flag）；
-# 2. 新增息屏 5 秒内 PerfHAL 无感秒修钩子（发现 perfhal_pending.flag 且非通话/非相机时平滑重建）；
-# 3. 截屏哨兵仅保留避让标志，取消前台 renice 对抗官方调度；
-# 4. FR-9 前台护盾改为默认关闭的极高阈值应急开关（mem PSI >= 35% 或 cpu PSI >= 60%），并补齐进程退出时的还原日志闭环。
+# v2.0.5 精准纠偏：
+# 1. 保持息屏自动收尾 camera_guard_off（P0）与息屏 5 秒内 PerfHAL 无感秒修（冷却收敛至 2h）；
+# 2. 修复连拍截屏重复记录 screenshot_sentinel_on 导致计数虚高的瑕疵（避让窗口内仅顺延 30s）；
+# 3. FR-9 前台护盾维持默认关闭的极高阈值应急开关（mem PSI >= 35% 或 cpu PSI >= 60%），顺应三星官方调度。
 
 _fs_self_dir=${0%/*}
 [ "$_fs_self_dir" = "$0" ] && _fs_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -134,9 +133,13 @@ while true; do
       sc_cur_count=$(ls "$sc_dir" 2>/dev/null | wc -l)
       if [ "$sc_cur_count" -gt "$sc_prev_count" ]; then
         sc_prev_count=$sc_cur_count
+        _sc_was_active=0
+        [ -f "$SCREENSHOT_ACTIVE_FLAG" ] && _sc_was_active=1
         touch "$SCREENSHOT_ACTIVE_FLAG" 2>/dev/null
         echo $((_tick_ts + 30)) > "$SCREENSHOT_END_TS" 2>/dev/null
-        logx A "act=screenshot_sentinel_on msg=检测到新截屏_启动压实避让窗口"
+        if [ "$_sc_was_active" -eq 0 ]; then
+          logx A "act=screenshot_sentinel_on msg=检测到新截屏_启动压实避让窗口"
+        fi
       else
         sc_prev_count=$sc_cur_count
       fi

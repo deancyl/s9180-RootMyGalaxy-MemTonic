@@ -1,3 +1,16 @@
+## [v2.0.5] - 2026-12-01 (versionCode=75, vc75)
+
+### 25 小时真机前后对照审计纠偏
+- **彻底撤回 `MGLRU min_ttl_ms=1000` 主动干预，回归三星原厂基线 `0`（`mt_lib.sh` / `memtonic.sh` / `webroot/index.html` / `action.sh`）**：
+  - 25 小时真机前后对照实证：保留 8GB RAM Plus + 高常驻负载下，`min_ttl_ms=1000` 保护 1 秒内热页反而逼迫 `kswapd0` 空转扫描与直接回收加剧（`kswapd0` CPU 速率 +54%、`allocstall` 速率 +97%、`compact_fail` 速率 +287%、新增 6 次内核 `oom_kill`），直接加剧发热与停顿。
+  - 删除 `mglru_apply()` 与 `MGLRU_TTL_TARGET`；保留 `mglru_restore()` 作为从 `v2.0.4` 热升级与停服/卸载的自动归零清理钩子；WebUI 移除已撤回的「MGLRU 热页防抖」条目保持诚实极简。
+- **调优高通 `PerfHAL` 息屏自动重建冷却由 `6h` 缩短至 `2h`（`mt_lib.sh`）**：
+  - 实证显示 `11:51` 重建后仅 4 小时（`15:55`）Perflock 池再次耗尽，旧版 `21600s`（6h）冷却导致下午硬扛近 2 小时无提频；因自动重建严格限定在息屏且非相机/非通话态，新增 `PERFHAL_RECYCLE_COOL=7200`（2h）兼顾防抖与响应。
+- **修复连拍截屏重复写 `screenshot_sentinel_on` 日志瑕疵（`fluency_shield.sh`）**：
+  - 检测到新截屏时先判 `$SCREENSHOT_ACTIVE_FLAG` 是否已存在；若已在 30s 避让窗口内仅静默顺延截止时间不再重复写 `on`，保证 `on` 与 `off` 严格 1:1 配对（修复 25h `32 on / 13 off` 计数虚高）。
+
+---
+
 ## [v2.0.4] - 2026-11-30 (versionCode=74, vc74)
 
 ### 5 天全量日志排雷与顺应三星官方调度升级

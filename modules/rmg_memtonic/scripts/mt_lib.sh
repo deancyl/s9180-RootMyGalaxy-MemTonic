@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.4)
-MT_VERSION="v2.0.4"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.5)
+MT_VERSION="v2.0.5"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -57,13 +57,12 @@ PERFHAL_RECYCLE_TS=$RUN/perfhal_recycle.ts
 PERFHAL_ALERT_TS=$RUN/perfhal_alert.ts
 PERFHAL_PENDING_FLAG=$RUN/perfhal_pending.flag
 PERFHAL_LOCK=$RUN/perfhal.lock
+PERFHAL_RECYCLE_COOL=7200   # 息屏自动重建冷却 2h（亮屏无感，避免池满硬扛 2h 空窗）
 
 FR9_EXTREME_FLAG=$RUN/fr9_extreme.enable
 
-MGLRU_ENABLED_NODE=/sys/kernel/mm/lru_gen/enabled
 MGLRU_TTL_NODE=/sys/kernel/mm/lru_gen/min_ttl_ms
 MGLRU_TTL_ORIG=$RUN/mglru_ttl.orig
-MGLRU_TTL_TARGET=1000
 
 CHECK_INTERVAL=60
 STORM_WINDOW=180
@@ -596,23 +595,7 @@ restore_all_rogue() {
   [ "$_rar" -gt 0 ] && logx I "act=rogue_restore_all restored=$_rar msg=极端CPU降权已全量还原"
 }
 
-mglru_apply() {
-  [ -r "$MGLRU_ENABLED_NODE" ] && [ -w "$MGLRU_TTL_NODE" ] || return 0
-  _mg_en=""; IFS= read -r _mg_en < "$MGLRU_ENABLED_NODE" 2>/dev/null
-  case "$_mg_en" in ''|0|0x0|0x0000) return 0;; esac
-  _mg_cur=""; IFS= read -r _mg_cur < "$MGLRU_TTL_NODE" 2>/dev/null
-  case "$_mg_cur" in ''|*[!0-9]*) return 0;; esac
-  if [ ! -f "$MGLRU_TTL_ORIG" ]; then
-    echo "$_mg_cur" > "$MGLRU_TTL_ORIG" 2>/dev/null
-  fi
-  if [ "$_mg_cur" -lt "$MGLRU_TTL_TARGET" ]; then
-    if echo "$MGLRU_TTL_TARGET" > "$MGLRU_TTL_NODE" 2>/dev/null; then
-      logx A "act=mglru_ttl_set orig=$_mg_cur new=$MGLRU_TTL_TARGET msg=启用MGLRU热工作集防抖保护"
-    fi
-  fi
-  return 0
-}
-
+# v2.0.5: 彻底撤回 MGLRU min_ttl_ms 主动干预；保留还原钩子供 v2.0.4 升级/停服自动归零原厂基线
 mglru_restore() {
   [ -f "$MGLRU_TTL_ORIG" ] || return 0
   _mg_orig=""; IFS= read -r _mg_orig < "$MGLRU_TTL_ORIG" 2>/dev/null
@@ -641,7 +624,7 @@ perfhal_recycle_now() {
     [ -r "$PERFHAL_RECYCLE_TS" ] && IFS= read -r _pr_last < "$PERFHAL_RECYCLE_TS" 2>/dev/null
     case "$_pr_last" in ''|*[!0-9]*) _pr_last=0;; esac
     [ "$_pr_now" -lt "$_pr_last" ] && _pr_last=0
-    if [ "$_pr_last" -gt 0 ] && [ $((_pr_now - _pr_last)) -lt 21600 ]; then
+    if [ "$_pr_last" -gt 0 ] && [ $((_pr_now - _pr_last)) -lt "${PERFHAL_RECYCLE_COOL:-7200}" ]; then
       return 1
     fi
   fi
