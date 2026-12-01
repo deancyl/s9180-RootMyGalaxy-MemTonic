@@ -206,6 +206,7 @@
     <div class="foldhint">保护与状态细节与 8 类保护计数 <button type="button" class="ib" data-info="crisis">i</button></div>
     <div class="kvrow"><span class="k">全域相机护航</span><b id="st_camera_guard" class="mono">--</b></div>
     <div class="kvrow"><span class="k">高通 PerfHAL 请求池</span><b id="st_perfhal" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">Wi-Fi 诊断日志静音</span><b id="st_cnss_diag" class="mono">--</b></div>
     <div class="kvrow"><span class="k">极端应急护盾 (FR-9)</span><b id="st_fr9" class="mono">--</b></div>
     <div class="kvrow"><span class="k">无障碍自愈备份</span><b id="st_a11y_backup" class="mono">--</b></div>
     <div class="kvrow"><span class="k">系统核心堆最近采样</span><b id="st_probe_paging" class="mono" style="font-size:11px;font-weight:500">--</b></div>
@@ -272,6 +273,13 @@
       </button>
     </div>
     <div class="oprow">
+      <div class="opdesc" id="cnss_desc">默认停用高通 Wi-Fi 固件调试日志服务（vendor.cnss_diag），大幅减少闪存写入与后台发热；不动 cnss-daemon，stop/卸载自动复原 <button type="button" class="ib" data-info="btn-cnss-diag">i</button></div>
+      <button class="wide" data-act="toggle_cnss_diag" id="btn_cnss_diag">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        切换 Wi-Fi 诊断日志静音
+      </button>
+    </div>
+    <div class="oprow">
       <div class="opdesc">高通 Perflock 请求池耗尽且暂不便锁屏时，手动平滑重建 perf-hal-2-3 <button type="button" class="ib" data-info="btn-perfhal">i</button></div>
       <button class="wide" data-act="recycle_perfhal">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -330,11 +338,12 @@
 
   // ---------- 2. busy 单飞管理（秒计 + 看门狗） ----------
   var busy = false, busyTimer = null, busyStart = 0, BUSY_WATCHDOG = 60000;
-  var buttons = [], startBlocked = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
+  var buttons = [], startBlocked = false, cnssDiagUnavailable = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
   function setDisabled(d){
     for (var i=0;i<buttons.length;i++){
       var b = buttons[i];
-      b.disabled = d || (startBlocked && b.getAttribute('data-act') === 'start');
+      var act = b.getAttribute('data-act');
+      b.disabled = d || (startBlocked && act === 'start') || (cnssDiagUnavailable && act === 'toggle_cnss_diag');
     }
   }
   function busyOn(label){
@@ -406,7 +415,7 @@
     refresh: {t:'自动刷新', b:'面板每 30 秒重新读一次状态，只在页面可见时执行，不额外唤醒手机。点「刷新」可立刻重读一次，不改变任何设置。'},
     psi: {t:'内存压力', b:'两个百分比是 PSI（Pressure Stall Information）avg10 读数：前一个表示「有些任务因内存慢下来」的时间占比，后一个表示「全部任务都卡住」的占比。\n数值越高越卡；达到 30% 会标红。数值来自 collect_stats 的 psi_s10 / psi_f10。'},
     heap: {t:'系统核心内存', b:'指 system_server 的 Java 堆占用（MB）。\n采用零 Binder 流式读取 /proc/pid/smaps 中 4 类 Dalvik 匿名堆段。\n阈值：440 预警（安全手动软重启窗口建议）、470 告警、496 OOM 线。\n刻度条按 496MB 归一化。'},
-    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
+    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\nWi-Fi 诊断日志静音 = 默认通过 stop vendor.cnss_diag 停用独立调试日志写入服务，保留 cnss-daemon 通信，stop/卸载自动 start 复原；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
     counts: {t:'保护记录怎么读', b:'「本周期事件」指本日志周期内 8 类保护动作的累计次数；日志超过 512KB 自动截断后从零重新计数（v1.13.0 起由 256KB 上调）。\n「已触发」表示这一类真的动过；「待命中」表示条件没满足、没做任何调整。下面「每一类具体管什么」保留原始口径与触发条件，供排查用。'},
     constraints: {t:'运行状态与限制', b:'眼镜与蓝牙调度：已将雷鸟 com.rayneo.venus.pub 纳入白名单并实行消费者平权保护，免受任何降权或锁核干预。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
     rollback: {t:'什么是未完成的更新回滚', b:'staged rollback 是系统已下载、等待重启生效的更新回滚会话（state=enabling）。\n此时重启可能触发完整重启并丢失临时 root，因此面板显示「禁止重启」，并抑制自动重启建议。模块绝不代执行任何重启，请先手动核查回滚状态。'},
@@ -416,6 +425,7 @@
     'btn-stop': {t:'「暂停保护」会做什么', b:'让 2 个核心守护全部退出；之前做过的所有优先级调整会原样还原，期间不再有任何护航。\n技术细节：调用 memtonic.sh stop；降权与核亲和约束均会无损还原（FR-RN1 降权状态同步清场）。'},
     'btn-restart': {t:'「重新启动保护」会做什么', b:'先全部停下、再重新拉起 2 个核心守护，约 5-10 秒没有护航；所有调整会原样还原。\n⚠ 24h A/B 基线期重启守护会污染基线，仅在必要时使用。\n技术细节：memtonic.sh stop → service.sh 幂等拉起，不调用阻塞式 restart。'},
     'btn-fr9': {t:'极端应急护盾 (FR-9 极高阈值开关)', b:'默认关闭，100% 交还三星官方 /top-app、/sf 与 WALT 调度器。\n开启后仅在真正极端卡死临界（mem PSI ≥35% 或 cpu PSI ≥60%）才对前台主线程与 RenderThread 施加 15 秒温和提权 -10，结束后自动无损还原。开关状态持久化在 run/fr9_extreme.enable。'},
+    'btn-cnss-diag': {t:'Wi-Fi 诊断日志静音 (vendor.cnss_diag)', b:'三星/高通机型上的 vendor.cnss_diag 是独立的 oneshot 调试日志写入服务（与负责 Wi-Fi 硬件的 cnss-daemon 分离），在 Wi-Fi/蓝牙共存场景下可能持续狂写 /data/vendor/log/wifi/ 并消耗后台 CPU。\n默认停用该调试服务以降低发热和闪存擦写；不修改系统分区，点击可随时一键恢复原厂运行，暂停或卸载模块时也会自动执行 start vendor.cnss_diag 复原。'},
     'btn-perfhal': {t:'平滑重建 PerfHAL 请求池', b:'高通 perf-hal-2-3 长期运行后可能出现 Perflock 请求池耗尽，导致系统提频失效。\n默认在锁屏后 5 秒内自动无感重建；若当前连续亮屏暂不便锁屏，可点此手动触发一次 stop/start perf-hal-2-3。拍照、录像或通话期间请勿手动点击。'},
     'alert-perfhal': {t:'PerfHAL 请求池已耗尽', b:'高通 ANDR-PERF-MPCTL 持续报 Perflock Submit request limit reached，三星与系统交互提频均已失效。\n按电源键锁屏 5～10 秒即可触发自动无感重建；若暂不便锁屏，也可展开「更多操作」点击「平滑重建 PerfHAL 请求池」。'},
     'btn-refresh': {t:'「刷新」会做什么', b:'立刻重新读取一次状态，不改变任何设置、不动保护进程、不重启任何东西。'},
@@ -639,10 +649,34 @@
   }
   /* @pure-functions-end */
 
-  var fr9Enabled = false;
+  var fr9Enabled = false, cnssDiagSilenced = true;
   function renderStatus(kv){
     var running = kv.state === 'running';
     fr9Enabled = kv.fr9_extreme === '1';
+    var cnssSvc = kv.cnss_diag_svc || 'NA';
+    var cnssKeep = kv.cnss_diag_keep === '1';
+    cnssDiagUnavailable = (cnssSvc === 'NA');
+    cnssDiagSilenced = (!cnssDiagUnavailable && cnssSvc === 'stopped' && !cnssKeep);
+    var cdEl = document.getElementById('st_cnss_diag');
+    if (cdEl){
+      if (cnssDiagUnavailable){
+        cdEl.innerHTML = '<span class="badge b-mut">当前机型无此服务</span>';
+      } else if (cnssSvc === 'stopped' && !cnssKeep){
+        cdEl.innerHTML = '<span class="badge b-ok">已静音 · 停用 cnss_diag</span>';
+      } else if (cnssSvc === 'stopped' && cnssKeep){
+        cdEl.innerHTML = '<span class="badge b-mut">已停止（保持原厂）</span>';
+      } else {
+        cdEl.innerHTML = '<span class="badge b-warn">原厂运行中</span>';
+      }
+    }
+    var btnCd = document.getElementById('btn_cnss_diag');
+    if (btnCd){
+      if (cnssDiagUnavailable){
+        btnCd.lastChild.nodeValue = ' 当前机型无 vendor.cnss_diag';
+      } else {
+        btnCd.lastChild.nodeValue = cnssDiagSilenced ? ' 恢复原厂 Wi-Fi 诊断日志（cnss_diag）' : ' 开启 Wi-Fi 诊断日志静音（推荐）';
+      }
+    }
     var phEl = document.getElementById('st_perfhal');
     if (phEl){
       var phRec = int0(kv.perfhal_recycled);
@@ -967,6 +1001,25 @@
     }
     refresh();
   }
+  async function doToggleCnssDiag(){
+    if (cnssDiagUnavailable) return;
+    var nextSilence = !cnssDiagSilenced;
+    var ok = await confirmBox(nextSilence
+      ? '确认开启「Wi-Fi 诊断日志静音」？\n\n将执行 stop vendor.cnss_diag 停用高通 Wi-Fi 固件调试日志写入（大幅减少闪存擦写与发热），保留 cnss-daemon 正常通信。\n\n暂停保护、卸载模块或点击本按钮均可一键复原。'
+      : '确认恢复原厂 Wi-Fi 诊断日志（vendor.cnss_diag）？\n\n将执行 start vendor.cnss_diag 并写入保留标志（run/cnss_diag.keep），模块后续不再自动停用该服务。');
+    if (!ok) return;
+    if (!busyOn(nextSilence ? '静音 Wi-Fi 日志' : '恢复原厂日志')) return;
+    var sub = nextSilence ? 'cnss_diag_silence' : 'cnss_diag_restore';
+    var r = await execCmd('sh ' + BASE + '/scripts/memtonic.sh ' + sub, 20000);
+    busyOff();
+    var out = (r.stdout || '').trim() || (r.stderr || '').trim();
+    if (r.errno === 0){
+      showMsg(out || (nextSilence ? '已静音 vendor.cnss_diag。' : '已恢复原厂 vendor.cnss_diag。'), 'ok');
+    } else {
+      showMsg(out || ('切换失败（errno=' + r.errno + '）'), 'err');
+    }
+    refresh();
+  }
   async function doRecyclePerfhal(){
     var ok = await confirmBox('确认手动平滑重建高通 PerfHAL（perf-hal-2-3）？\n\n会短暂重启提频 HAL（约 1-2 秒）释放 Perflock 请求池。\n请避免在拍照、录像或通话瞬间执行。');
     if (!ok) return;
@@ -991,6 +1044,7 @@
       case 'restart': doRestart(); break;
       case 'refresh': refresh(); break;
       case 'toggle_fr9': doToggleFr9(); break;
+      case 'toggle_cnss_diag': doToggleCnssDiag(); break;
       case 'recycle_perfhal': doRecyclePerfhal(); break;
       default: showMsg('未知操作：' + act, 'err'); break;
     }

@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.5)
-MT_VERSION="v2.0.5"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.6)
+MT_VERSION="v2.0.6"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -60,6 +60,9 @@ PERFHAL_LOCK=$RUN/perfhal.lock
 PERFHAL_RECYCLE_COOL=7200   # 息屏自动重建冷却 2h（亮屏无感，避免池满硬扛 2h 空窗）
 
 FR9_EXTREME_FLAG=$RUN/fr9_extreme.enable
+
+CNSS_DIAG_KEEP_FLAG=$RUN/cnss_diag.keep
+CNSS_DIAG_WAS_RUNNING=$RUN/cnss_diag.was_running
 
 MGLRU_TTL_NODE=/sys/kernel/mm/lru_gen/min_ttl_ms
 MGLRU_TTL_ORIG=$RUN/mglru_ttl.orig
@@ -523,7 +526,10 @@ collect_stats() {
   [ -r "$MGLRU_TTL_NODE" ] && IFS= read -r _st_mglru < "$MGLRU_TTL_NODE" 2>/dev/null
   [ -f "$PERFHAL_PENDING_FLAG" ] && _st_phpend=1 || _st_phpend=0
   [ -f "$FR9_EXTREME_FLAG" ] && _st_fr9=1 || _st_fr9=0
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec"
+  _st_cnss=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  [ -z "$_st_cnss" ] && _st_cnss="NA"
+  [ -f "$CNSS_DIAG_KEEP_FLAG" ] && _st_cnss_keep=1 || _st_cnss_keep=0
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -656,12 +662,51 @@ perfhal_recycle_now() {
   return 1
 }
 
+# v2.0.6: 高通 Wi-Fi 调试日志静音（仅停用独立的 oneshot 日志写入服务 vendor.cnss_diag，不动 cnss-daemon）
+# 默认停用；若存在 $CNSS_DIAG_KEEP_FLAG 则保持原厂运行；stop/卸载自动复原。
+cnss_diag_apply() {
+  [ -f "$CNSS_DIAG_KEEP_FLAG" ] && return 0
+  _cd_svc=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  [ "$_cd_svc" = "running" ] || return 0
+  echo 1 > "$CNSS_DIAG_WAS_RUNNING" 2>/dev/null
+  stop vendor.cnss_diag >/dev/null 2>&1
+  sleep 1
+  _cd_after=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  if [ "$_cd_after" = "stopped" ]; then
+    logx A "act=cnss_diag_silenced msg=已静音高通Wi-Fi调试日志(vendor.cnss_diag)_保留cnss-daemon正常通信"
+    return 0
+  fi
+  return 1
+}
+
+cnss_diag_restore() {
+  _cd_force=${1:-0}
+  if [ "$_cd_force" != "force" ] && [ ! -f "$CNSS_DIAG_WAS_RUNNING" ]; then
+    return 0
+  fi
+  rm -f "$CNSS_DIAG_WAS_RUNNING" 2>/dev/null
+  _cd_svc=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  [ -n "$_cd_svc" ] || return 0
+  if [ "$_cd_svc" != "running" ]; then
+    start vendor.cnss_diag >/dev/null 2>&1
+    sleep 1
+    _cd_after=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+    if [ "$_cd_after" = "running" ]; then
+      logx I "act=cnss_diag_restored msg=已恢复原厂vendor.cnss_diag调试日志服务"
+      return 0
+    fi
+    return 1
+  fi
+  return 0
+}
+
 restore_all_on_exit() {
   storm_restore_pending manual_stop 2>/dev/null
   camera_guard_restore              2>/dev/null
   shield_fg_restore                 2>/dev/null
   restore_all_rogue                 2>/dev/null
   mglru_restore                     2>/dev/null
+  cnss_diag_restore                 2>/dev/null
   rm -rf "$PERFHAL_LOCK" 2>/dev/null
   rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" 2>/dev/null
   return 0

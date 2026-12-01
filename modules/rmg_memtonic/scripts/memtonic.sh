@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.5（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.6（SM-S9180 内存与异常主守护）
 #
-# v2.0.5 基于 25h 实机前后对照的精准纠偏：
-# 1. 彻底撤回 MGLRU min_ttl_ms=1000 主动干预并自动还原三星原厂基线 0（消除 kswapd +54% / allocstall +97% / compact_fail +287% 反效果）；
-# 2. 将三段式 PerfHAL 息屏自动重建冷却由 6h 调优为 2h（7200s），避免池满硬扛 2h 无提频空窗；
-# 3. 保留息屏相机自动收尾、FR-9 极高阈值开关、严格零 drop_caches / 零杀进程 / 零修改系统分区红线。
+# v2.0.6 实证降温与闪存减负：
+# 1. 新增高通 Wi-Fi 诊断日志静音开关（默认停用独立的 oneshot 服务 vendor.cnss_diag，保留 cnss-daemon；WebUI 可一键恢复，stop/卸载自动复原）；
+# 2. 维持 MGLRU 原厂基线 0 不干预，三段式 PerfHAL 息屏自愈冷却 2h（7200s），息屏相机自动收尾与 FR-9 极高阈值开关；
+# 3. 严格维持全生命周期零 drop_caches、零杀进程、零修改系统分区红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -323,6 +323,38 @@ recycle_perfhal)
     exit 1
   fi
   ;;
+cnss_diag_silence)
+  rm -f "$CNSS_DIAG_KEEP_FLAG" 2>/dev/null
+  _cd_s=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  if [ -z "$_cd_s" ]; then
+    echo "当前设备无 vendor.cnss_diag 服务，无需处理。"
+    exit 0
+  fi
+  if [ "$_cd_s" = "stopped" ] || cnss_diag_apply; then
+    update_module_desc
+    echo "已静音高通 Wi-Fi 诊断日志（vendor.cnss_diag 已停用，cnss-daemon 保持运行）。"
+    exit 0
+  else
+    echo "停用 vendor.cnss_diag 未生效，当前状态：$(getprop init.svc.vendor.cnss_diag 2>/dev/null)"
+    exit 1
+  fi
+  ;;
+cnss_diag_restore)
+  touch "$CNSS_DIAG_KEEP_FLAG" 2>/dev/null
+  _cd_s=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
+  if [ -z "$_cd_s" ]; then
+    echo "当前设备无 vendor.cnss_diag 服务。"
+    exit 0
+  fi
+  if cnss_diag_restore force; then
+    update_module_desc
+    echo "已恢复原厂 Wi-Fi 诊断日志服务（vendor.cnss_diag 运行中）。"
+    exit 0
+  else
+    echo "恢复 vendor.cnss_diag 未生效，当前状态：$(getprop init.svc.vendor.cnss_diag 2>/dev/null)"
+    exit 1
+  fi
+  ;;
 stop)
   p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
   if alive "$p"; then
@@ -396,12 +428,15 @@ _prev_boot_id=""
 [ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
 if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
   echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" 2>/dev/null
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
 # v2.0.5: 撤回 MGLRU 主动干预；若从 v2.0.4 升级残留 mglru_ttl.orig，启动即自动还原原厂基线 0
 mglru_restore
+
+# v2.0.6: 默认静音高通 Wi-Fi 调试日志写入服务 vendor.cnss_diag（仅当未设保留标志时执行，stop/卸载自动复原）
+cnss_diag_apply
 
 # 启动即备份一次无障碍服务，确保自愈备份立即就绪
 _a11y_init=$(settings get secure enabled_accessibility_services 2>/dev/null)
@@ -592,6 +627,7 @@ while true; do
       fi
       last_kswapd_cpu=${new_kswapd_cpu:-0}
     fi
+    cnss_diag_apply
     update_module_desc
     incident_cleanup
   fi

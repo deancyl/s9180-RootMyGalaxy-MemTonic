@@ -1,3 +1,16 @@
+## [v2.0.6] - 2026-12-01 (versionCode=76, vc76)
+
+### 高通 Wi-Fi 诊断日志静音（`vendor.cnss_diag` 可逆开关，默认停用）
+- **实机对照归因与默认静音（`mt_lib.sh` / `memtonic.sh` / `uninstall.sh`）**：
+  - 实测 SM-S9180 在 Wi-Fi + 蓝牙共存下，高通独立 `oneshot` 调试服务 `vendor.cnss_diag` 持续向 `/data/vendor/log/wifi/` 狂写固件调试日志（实测 10 秒写入 `9.38 MB`，折合约 **3.3 GB/小时**，4 天累计烧 CPU `2h49m`）。
+  - 6 分钟可逆实验证实 `stop vendor.cnss_diag` 后日志写入归零（`0 字节`）、`[wlan_logging_thread]` 仅 `+0.24s`（`0.067%` CPU）、`cnss-daemon` `0 ticks` 异常、`wlan0` 与蓝牙双设备零断连、`dmesg` 零报错。
+  - 新增 `cnss_diag_apply()` 与 `cnss_diag_restore()`：模块启动及每小时轻巡检默认停用 `vendor.cnss_diag`（存在 `$RUN/cnss_diag.keep` 时保持原厂；无此服务的机型自动无操作）；`memtonic.sh stop` 与 `uninstall.sh` 自动执行 `start vendor.cnss_diag` 复原。
+- **WebUI 与 CLI 完整控制闭环（`webroot/index.html` / `memtonic.sh` / `action.sh`）**：
+  - `memtonic.sh` 新增 `cnss_diag_silence` / `cnss_diag_restore` 子命令；`collect_stats()` 新增 `cnss_diag_svc` 与 `cnss_diag_keep` 状态字段；
+  - WebUI「内存与保护」与「更多操作」新增「Wi-Fi 诊断日志静音」状态徽章与一键切换按钮（支持跨机型自动禁用与 ⓘ 说明弹层）；`action.sh` 同步展示 `cnss_diag` 实时状态。
+
+---
+
 ## [v2.0.5] - 2026-12-01 (versionCode=75, vc75)
 
 ### 25 小时真机前后对照审计纠偏

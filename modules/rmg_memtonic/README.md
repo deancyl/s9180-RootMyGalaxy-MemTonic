@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.5 (vc75) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.6 (vc76) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.6 (vc76)（2026-12-01）**：基于 6 分钟实机对照实验的高通 Wi-Fi 诊断日志静音功能上线。① **默认停用 `vendor.cnss_diag`（可逆）**——实测在 Wi-Fi/蓝牙共存场景下，原厂独立调试服务 `vendor.cnss_diag` 10 秒可写 9.38 MB（约 3.3 GB/小时）至 `/data/vendor/log/wifi/` 并累计消耗近 3 小时 CPU；本版启动后自动执行 `stop vendor.cnss_diag`（绝不触碰 Wi-Fi 硬件通信守护 `cnss-daemon`，实测 6 分钟内日志写入归零、Wi-Fi/蓝牙零断连、内核线程零空转、`dmesg` 零报错）；② **完整可逆闭环**——WebUI 新增「Wi-Fi 诊断日志静音」状态显示与一键恢复/停用开关（`run/cnss_diag.keep` 持久化保留原厂偏好），`memtonic.sh stop` 与卸载自动执行 `start vendor.cnss_diag` 复原，无此服务的机型自动静默跳过；③ **包含 `v2.0.5` 全部纠偏**——撤回 `MGLRU min_ttl_ms=1000` 恢复原厂 `0`、`PerfHAL` 息屏自动重建冷却由 `6h` 调优至 `2h`、修复连拍截屏重复记 `on`。
 
 - **v2.0.5 (vc75)（2026-12-01）**：基于 `v2.0.4` 25 小时真机前后对照审计的精准纠偏版。① **彻底撤回 `MGLRU min_ttl_ms=1000` 干预并自动还原原厂 `0`**——实测保留 8GB RAM Plus + 高后台负载下，`min_ttl_ms=1000` 反而令 `kswapd0` CPU 速率 +54%、`allocstall` +97%、`compact_fail` +287%、新增 6 次内核 `oom_kill`，本版彻底删除 `mglru_apply` 并保留启动/停服还原钩子自动将升级机归零至原厂 `0`；② **`PerfHAL` 息屏自动重建冷却由 `6h` 收敛为 `2h`（`7200s`）**——消除重建后 4 小时再次池满却被 6h 冷却拦截、硬扛 2 小时无提频的空窗；③ **修复连拍截屏重复记录 `screenshot_sentinel_on`**——窗口未到期时仅静默顺延 30s，确保 `on`/`off` 严格 1:1 配对；④ **WebUI 与 `action.sh` 同步去噪对齐**。
 
