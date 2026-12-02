@@ -6,7 +6,7 @@ MODDIR=${0%/*}
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_memtonic"
 
 echo "=========================================="
-echo "  RMG MemTonic 内存与异常守护 v2.0.6"
+echo "  RMG MemTonic 内存与异常守护 v2.0.7"
 echo "=========================================="
 echo ""
 
@@ -58,6 +58,7 @@ elif [ "$_cd_svc" = "running" ]; then
 else
   echo "  * Wi-Fi 诊断日志 (cnss_diag): 当前机型无此服务"
 fi
+echo "  * CFS 前后台权重 (cpu.shares): top-app=$(cat /dev/cpuctl/top-app/cpu.shares 2>/dev/null) / fg-boost=$(cat /dev/cpuctl/foreground-boost/cpu.shares 2>/dev/null) / bg=$(cat /dev/cpuctl/background/cpu.shares 2>/dev/null)"
 [ -f "$MODDIR/run/perfhal_pending.flag" ] && echo "  * PerfHAL 请求池: 已耗尽 (锁屏5秒内自动重建)" || echo "  * PerfHAL 请求池: 正常 (PID $(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null | awk '{print $1}'))"
 [ -f "$MODDIR/run/fr9_extreme.enable" ] && echo "  * FR-9 极端应急护盾: 已开启 (mem>=35% / cpu>=60%)" || echo "  * FR-9 极端应急护盾: 关闭 (顺应三星官方调度)"
 echo "  * watermark_scale_factor: $(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null) | swappiness: $(cat /proc/sys/vm/swappiness 2>/dev/null) | page-cluster: $(cat /proc/sys/vm/page-cluster 2>/dev/null)"

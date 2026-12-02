@@ -1,6 +1,6 @@
 id=rmg_memtonic
 name=RMG MemTonic 内存与异常守护
-version=v2.0.6
-versionCode=76
+version=v2.0.7
+versionCode=77
 author=deanc
-description=RMG MemTonic 内存守护 (v2.0.6)｜顺应三星官方调度+Wi-Fi调试日志静音(默认停用cnss_diag)+三段式PerfHAL秒修(2h冷却)+息屏相机自愈+FR-9极高阈值开关｜边界:不杀进程/不冻结/不动zram/不持久内核参数
+description=RMG MemTonic 内存守护 (v2.0.7)｜CFS前后台权重梯度+Wi-Fi调试日志静音(cnss_diag)+三段式PerfHAL秒修+息屏相机自愈+FR-9极高阈值开关｜边界:不杀进程/不冻结/不动zram/不持久内核参数

@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.6 (vc76) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.7 (vc77) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.7 (vc77)（2026-12-02）**：基于本机内核 CFS 实测压测与安全审计，上线**零额外耗电的后台 CFS 权重收敛（`cpuctl cpu.shares`）**。① **真机排雷与顺应官方**：实测三星原厂在亮屏交互期会动态将 `top-app` / `foreground-boost` 提权至 `20480`，但从未接管 `background` 与 `system-background`（恒为 `1024`）；因此本版**绝不触碰** `top-app`、`foreground-boost`、`foreground`（保留三星原厂 20480 动态提权及 `/foreground` 内桌面/音频/蓝牙/Watch6/GKD/Clash 的 `1024`），仅温和下调 `background=256`、`system-background=512`，令 `/foreground` 对 `/background` 达 **4:1**、`/top-app` 提权期达 **80:1**；② **零轮询零耗电、不碰 `uclamp`**；③ **100% 可逆**——首次备份原厂值至 `run/cpuctl_shares.orig`，`memtonic.sh stop` 与卸载自动全量还原 `1024`，WebUI 与 `action.sh` 同步展示权重状态。
 
 - **v2.0.6 (vc76)（2026-12-01）**：基于 6 分钟实机对照实验的高通 Wi-Fi 诊断日志静音功能上线。① **默认停用 `vendor.cnss_diag`（可逆）**——实测在 Wi-Fi/蓝牙共存场景下，原厂独立调试服务 `vendor.cnss_diag` 10 秒可写 9.38 MB（约 3.3 GB/小时）至 `/data/vendor/log/wifi/` 并累计消耗近 3 小时 CPU；本版启动后自动执行 `stop vendor.cnss_diag`（绝不触碰 Wi-Fi 硬件通信守护 `cnss-daemon`，实测 6 分钟内日志写入归零、Wi-Fi/蓝牙零断连、内核线程零空转、`dmesg` 零报错）；② **完整可逆闭环**——WebUI 新增「Wi-Fi 诊断日志静音」状态显示与一键恢复/停用开关（`run/cnss_diag.keep` 持久化保留原厂偏好），`memtonic.sh stop` 与卸载自动执行 `start vendor.cnss_diag` 复原，无此服务的机型自动静默跳过；③ **包含 `v2.0.5` 全部纠偏**——撤回 `MGLRU min_ttl_ms=1000` 恢复原厂 `0`、`PerfHAL` 息屏自动重建冷却由 `6h` 调优至 `2h`、修复连拍截屏重复记 `on`。
 

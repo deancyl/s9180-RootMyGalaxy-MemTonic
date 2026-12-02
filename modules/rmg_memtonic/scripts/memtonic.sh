@@ -1,9 +1,9 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.6（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.7（SM-S9180 内存与异常主守护）
 #
-# v2.0.6 实证降温与闪存减负：
-# 1. 新增高通 Wi-Fi 诊断日志静音开关（默认停用独立的 oneshot 服务 vendor.cnss_diag，保留 cnss-daemon；WebUI 可一键恢复，stop/卸载自动复原）；
-# 2. 维持 MGLRU 原厂基线 0 不干预，三段式 PerfHAL 息屏自愈冷却 2h（7200s），息屏相机自动收尾与 FR-9 极高阈值开关；
+# v2.0.7 零耗电后台 CFS 权重收敛（顺应三星动态前台 20480 提权）：
+# 1. 绝不触碰三星动态管理的 top-app / foreground-boost / foreground，仅温和下调 background=256、system-background=512（零轮询/不碰 uclamp/stop 自动还原 1024）；
+# 2. 保持高通 Wi-Fi 调试日志静音（默认停用 vendor.cnss_diag，WebUI 一键可逆）、MGLRU 原厂 0、三段式 PerfHAL 秒修（2h 冷却）、息屏相机自愈；
 # 3. 严格维持全生命周期零 drop_caches、零杀进程、零修改系统分区红线。
 
 _mt_self_dir=${0%/*}
@@ -428,7 +428,7 @@ _prev_boot_id=""
 [ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
 if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
   echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" 2>/dev/null
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
@@ -437,6 +437,9 @@ mglru_restore
 
 # v2.0.6: 默认静音高通 Wi-Fi 调试日志写入服务 vendor.cnss_diag（仅当未设保留标志时执行，stop/卸载自动复原）
 cnss_diag_apply
+
+# v2.0.7: 拉开 cpuctl CFS 前后台时间片权重梯度（零轮询、不碰 uclamp、stop/卸载自动还原原值）
+cpuctl_shares_apply
 
 # 启动即备份一次无障碍服务，确保自愈备份立即就绪
 _a11y_init=$(settings get secure enabled_accessibility_services 2>/dev/null)
@@ -628,6 +631,7 @@ while true; do
       last_kswapd_cpu=${new_kswapd_cpu:-0}
     fi
     cnss_diag_apply
+    cpuctl_shares_apply
     update_module_desc
     incident_cleanup
   fi

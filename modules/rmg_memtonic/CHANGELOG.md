@@ -1,3 +1,15 @@
+## [v2.0.7] - 2026-12-02 (versionCode=77, vc77)
+
+### 零耗电后台 CFS 权重收敛（`cpuctl cpu.shares`，顺应三星原厂 20480 动态提权）
+- **真机实证与防冲突排雷（`mt_lib.sh` / `memtonic.sh` / `uninstall.sh`）**：
+  - 内核确认启用 `CONFIG_CGROUP_SCHED=y` 与 `CONFIG_FAIR_GROUP_SCHED=y`，真机部署核验还发现了关键原厂机制：三星会在亮屏交互时将 `top-app` / `foreground-boost` 动态提权至 `20480`（息屏空闲回落 `1024`），但 `background` 与 `system-background` 始终恒为 `1024`。
+  - 因此 `cpuctl_shares_apply()` **绝不触碰** `top-app`、`foreground-boost` 与 `foreground`（100% 保留三星原厂 20480 动态提权，并避免覆盖降级），仅温和下调 `background=256`、`system-background=512`：令 `/foreground`（桌面/音频/蓝牙/Watch6/GKD/Clash）对 `/background` 从 `1:1` 提升为 **`4:1`**，`/top-app` 空闲期 **`4:1`**、活跃提权期 **`80:1`**，后台仍保底推进无饥饿风险。
+  - 首次写入备份原值至 `$RUN/cpuctl_shares.orig`，`stop` 与卸载自动全量还原原厂 `1024`；不碰 `uclamp`，零额外轮询与耗电。
+- **状态可视化对齐（`webroot/index.html` / `action.sh` / `mt_lib.sh`）**：
+  - `collect_stats()` 新增 `cpuctl_top` 与 `cpuctl_bg` 只读字段；WebUI「内存与保护」与 `action.sh` 同步展示当前 CFS 权重梯度状态。
+
+---
+
 ## [v2.0.6] - 2026-12-01 (versionCode=76, vc76)
 
 ### 高通 Wi-Fi 诊断日志静音（`vendor.cnss_diag` 可逆开关，默认停用）

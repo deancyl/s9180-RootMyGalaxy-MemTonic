@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.6)
-MT_VERSION="v2.0.6"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.7)
+MT_VERSION="v2.0.7"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -63,6 +63,8 @@ FR9_EXTREME_FLAG=$RUN/fr9_extreme.enable
 
 CNSS_DIAG_KEEP_FLAG=$RUN/cnss_diag.keep
 CNSS_DIAG_WAS_RUNNING=$RUN/cnss_diag.was_running
+
+CPUCTL_SHARES_ORIG=$RUN/cpuctl_shares.orig
 
 MGLRU_TTL_NODE=/sys/kernel/mm/lru_gen/min_ttl_ms
 MGLRU_TTL_ORIG=$RUN/mglru_ttl.orig
@@ -529,7 +531,9 @@ collect_stats() {
   _st_cnss=$(getprop init.svc.vendor.cnss_diag 2>/dev/null)
   [ -z "$_st_cnss" ] && _st_cnss="NA"
   [ -f "$CNSS_DIAG_KEEP_FLAG" ] && _st_cnss_keep=1 || _st_cnss_keep=0
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep"
+  _st_ctop="NA"; [ -r /dev/cpuctl/top-app/cpu.shares ] && IFS= read -r _st_ctop < /dev/cpuctl/top-app/cpu.shares 2>/dev/null
+  _st_cbg="NA"; [ -r /dev/cpuctl/background/cpu.shares ] && IFS= read -r _st_cbg < /dev/cpuctl/background/cpu.shares 2>/dev/null
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA}"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -700,6 +704,49 @@ cnss_diag_restore() {
   return 0
 }
 
+# v2.0.7: 顺应三星动态 20480 前台提权——绝不触碰 top-app / foreground-boost / foreground，
+# 仅下调三星未接管的后台权重（system-background=512、background=256，stop/卸载自动还原原厂 1024）
+cpuctl_shares_apply() {
+  _cs_changed=0
+  _cs_need_bak=0
+  [ ! -s "$CPUCTL_SHARES_ORIG" ] && _cs_need_bak=1
+  for _pair in "system-background:512" "background:256"; do
+    _grp=${_pair%%:*}
+    _tgt=${_pair#*:}
+    _node="/dev/cpuctl/$_grp/cpu.shares"
+    [ -r "$_node" ] && [ -w "$_node" ] || continue
+    _cur=""; IFS= read -r _cur < "$_node" 2>/dev/null
+    case "$_cur" in ''|*[!0-9]*) continue;; esac
+    if [ "$_cs_need_bak" -eq 1 ]; then
+      echo "$_grp $_cur" >> "$CPUCTL_SHARES_ORIG" 2>/dev/null
+    fi
+    if [ "$_cur" != "$_tgt" ]; then
+      if echo "$_tgt" > "$_node" 2>/dev/null; then
+        _cs_changed=$((_cs_changed + 1))
+      fi
+    fi
+  done
+  if [ "$_cs_changed" -gt 0 ]; then
+    logx A "act=cpuctl_shares_set groups=$_cs_changed sys_bg=512 bg=256 msg=已温和下调后台CFS权重_保留三星原厂前台动态提权"
+  fi
+  return 0
+}
+
+cpuctl_shares_restore() {
+  [ -s "$CPUCTL_SHARES_ORIG" ] || return 0
+  _csr=0
+  while read -r _grp _orig; do
+    case "$_orig" in ''|*[!0-9]*) continue;; esac
+    _node="/dev/cpuctl/$_grp/cpu.shares"
+    if [ -w "$_node" ]; then
+      echo "$_orig" > "$_node" 2>/dev/null && _csr=$((_csr + 1))
+    fi
+  done < "$CPUCTL_SHARES_ORIG"
+  rm -f "$CPUCTL_SHARES_ORIG" 2>/dev/null
+  [ "$_csr" -gt 0 ] && logx I "act=cpuctl_shares_restore groups=$_csr msg=已还原cpuctl原厂cpu.shares权重"
+  return 0
+}
+
 restore_all_on_exit() {
   storm_restore_pending manual_stop 2>/dev/null
   camera_guard_restore              2>/dev/null
@@ -707,6 +754,7 @@ restore_all_on_exit() {
   restore_all_rogue                 2>/dev/null
   mglru_restore                     2>/dev/null
   cnss_diag_restore                 2>/dev/null
+  cpuctl_shares_restore             2>/dev/null
   rm -rf "$PERFHAL_LOCK" 2>/dev/null
   rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" 2>/dev/null
   return 0
