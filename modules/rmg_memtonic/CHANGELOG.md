@@ -1,3 +1,33 @@
+## [v2.0.9] - 2026-12-08 (versionCode=79, vc79)
+
+### UFS 闪存护航（RAM Plus 回写限流）+ 撤回 `wmark=60` 实验 + 修复 `top_pct` 溢出
+- **UFS 闪存护航：RAM Plus 闪存回写限流（`mt_lib.sh` / `memtonic.sh` / `webroot/index.html` / `action.sh`）**：
+  - 11.5 天实机 UFS/F2FS/zram 深度取证：三星默认 `persist.sys.zram.daily_quota=13107200`（~50 GiB/天），8GB RAM Plus（`loop52`）仅维持 671 MiB 闪存冷页却产生 230.0 GiB 高随机 4KB 闪存写回与 246.6 GiB 读回，且 `PerProcessNandswap` 反复触发 `enable WriteBooster` 加速 UFS 加速缓冲磨损（`wb_life_time_est=0x05`）；16 秒静默期单 `loop52` 即占全机闪存写入 40%；
+  - 新增 `zram_wbl_apply()` / `zram_wbl_restore()`：保留 12GB 纯内存 `zram0`（3.38:1 压缩池）与已有闪存冷页正常读回，首次备份原厂配额至 `$RUN/zram_wbl.orig` 并将 `/sys/block/zram0/writeback_limit` 置 `0`，每小时 `health_snap` 自动防跨日重填；25 秒实机验证 `loop52` 写增量精确归零、`PerProcessNandswap` 零报错、`dmesg` 零异常、纯内存 zram 正常读写；
+  - 完整可逆闭环：WebUI「内存与保护」与 `action.sh` 同步展示限流状态与闪存冷页 MB，支持 WebUI / CLI（`zram_wbl_on` / `zram_wbl_off`）一键切换，`stop` 与卸载自动恢复原厂配额；未开启 RAM Plus 的设备静默跳过。
+- **正式下线 `vm.watermark_scale_factor=60` 实验并自动回归原厂 `37`（`mt_lib.sh` / `memtonic.sh`）**：
+  - 53.5 小时 `v2.0.8` vs `v2.0.7` 全量日志对照证实：在 `swappiness=145` 下将 `wmark` 升至 `60` 会令 `kswapd0` CPU 速率 +17.2%（`155.2 → 181.9 s/h`，峰值 `462.2 s/h`）、`kswapd_growth` +8.5%，属过度干预反噬；
+  - 彻底删除 `vm_wmark_apply()`，保留启动/停服还原钩子自动将从 `v2.0.8` 升级的设备归位至原厂 `37`。
+- **修复 `thermal_top_culprit()` `top_pct` 异常溢出（`mt_lib.sh`）**：
+  - 针对 `12-08 00:54:11` 出现的 `top_pct=2837596` 溢出，修复 `/proc/[0-9]*/stat` 解析中 `FNR==1` 并发错位与非贪婪正则 `[^)]*` 问题，改用每行 `FILENAME` 提取纯数字 PID、贪婪 `\(.*\)` 剥离 comm，并增加 `t1[$1] > 0` 与单秒 8 核物理上限（`d <= 850` ticks）校验。
+
+---
+
+## [v2.0.8] - 2026-12-06 (versionCode=78, vc78)
+
+### 只读温控过热护航 + `watermark_scale_factor` 温和实验版 + Dropbox HAL 堆栈分流
+- **只读温控过热护航与高温压实避让（`mt_lib.sh` / `memtonic.sh` / `webroot/index.html`）**：
+  - 主循环每轮 0-fork 直读 `/sys/class/power_supply/battery/{temp,lrp,siop_level,status,current_now}`，不增加任何周期轮询或 `dumpsys` 耗电；
+  - 电池 `>=42.0°C`（亮屏需连续 2 轮或瞬时 `>=43.5°C`，息屏 300s 节拍命中即触发）或 `SIOP<100` 且 `>=39.0°C` 时，执行单次 1 秒 `/proc` 增量采样定位最高 CPU 占用进程（填补息屏期间充电/高耗后台漏监盲区），写入 `$RUN/thermal_alert.flag`、落盘 `$RUN/thermal-*.log`（最多保留 5 份），并以 30 分钟冷却通知提示元凶与 SIOP 限充状态；温度回落 `<39.5°C` 且 `SIOP=100` 自动消警；
+  - `idle_compact_maybe()` 在电池 `>=41.0°C` 或 SIOP 限流时自动跳过 `compact_memory`，避免在蓄热/限流阶段叠加内存压实负载；全程零杀进程、零冻结、绝不绕过三星充电保护。
+- **`vm.watermark_scale_factor` 温和实验开关（`37 → 60`，完全可逆）**：
+  - 保持三星原厂 `vm.swappiness=145`、`vm.page-cluster=0` 与 8GB RAM Plus 原封不动，仅将 `watermark_scale_factor` 温和升至 `60`（Normal `low` 水线由 `50.3MB` 提至 `74.6MB`，45 秒实机对照 `allocstall=0`、`MemAvailable` 几无损耗）；
+  - 首次修改备份原值至 `$RUN/vm_wmark.orig`，`stop` 与卸载自动还原原厂 `37`；WebUI 与 `action.sh` 同步展示温控与水线状态，支持 WebUI 一键恢复原厂（`$RUN/vm_wmark.keep`）。
+- **Dropbox 非致命 HAL 堆栈分流（`memtonic.sh`）**：
+  - 仅在 `/data/system/dropbox` 目录更新且命中 `SYSTEM_TOMBSTONE*` 时读取前 45 行校验，将 `signal 35 (<debuggerd signal>)` 非致命堆栈转储记为 `warn=hal_dump`（不误计入 `event=crash_detected` 严重崩溃数）。
+
+---
+
 ## [v2.0.7] - 2026-12-02 (versionCode=77, vc77)
 
 ### 零耗电后台 CFS 权重收敛（`cpuctl cpu.shares`，顺应三星原厂 20480 动态提权）

@@ -6,7 +6,7 @@ MODDIR=${0%/*}
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_memtonic"
 
 echo "=========================================="
-echo "  RMG MemTonic 内存与异常守护 v2.0.7"
+echo "  RMG MemTonic 内存与异常守护 v2.0.9"
 echo "=========================================="
 echo ""
 
@@ -61,7 +61,28 @@ fi
 echo "  * CFS 前后台权重 (cpu.shares): top-app=$(cat /dev/cpuctl/top-app/cpu.shares 2>/dev/null) / fg-boost=$(cat /dev/cpuctl/foreground-boost/cpu.shares 2>/dev/null) / bg=$(cat /dev/cpuctl/background/cpu.shares 2>/dev/null)"
 [ -f "$MODDIR/run/perfhal_pending.flag" ] && echo "  * PerfHAL 请求池: 已耗尽 (锁屏5秒内自动重建)" || echo "  * PerfHAL 请求池: 正常 (PID $(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null | awk '{print $1}'))"
 [ -f "$MODDIR/run/fr9_extreme.enable" ] && echo "  * FR-9 极端应急护盾: 已开启 (mem>=35% / cpu>=60%)" || echo "  * FR-9 极端应急护盾: 关闭 (顺应三星官方调度)"
-echo "  * watermark_scale_factor: $(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null) | swappiness: $(cat /proc/sys/vm/swappiness 2>/dev/null) | page-cluster: $(cat /proc/sys/vm/page-cluster 2>/dev/null)"
+_bt=$(cat /sys/class/power_supply/battery/temp 2>/dev/null); _bs=$(cat /sys/class/power_supply/battery/siop_level 2>/dev/null)
+case "$_bt" in ''|*[!0-9]*) _bt_s="NA";; *) _bt_s="$(( _bt / 10 )).$(( _bt % 10 ))°C";; esac
+echo "  * 电池温控状态: ${_bt_s} | SIOP 限流级别: ${_bs:-NA}%"
+[ -f "$MODDIR/run/thermal_alert.flag" ] && echo "  * 过热告警: 激活中 ($(cat "$MODDIR/run/thermal_alert.flag" 2>/dev/null))"
+_wm=$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null)
+echo "  * watermark_scale_factor: ${_wm:-NA} (原厂策略，不干预) | swappiness: $(cat /proc/sys/vm/swappiness 2>/dev/null) | page-cluster: $(cat /proc/sys/vm/page-cluster 2>/dev/null)"
+_zbd=$(cat /sys/block/zram0/backing_dev 2>/dev/null)
+if [ -n "$_zbd" ] && [ "$_zbd" != "none" ] && [ -r /sys/block/zram0/writeback_limit ]; then
+  _zwbl=$(cat /sys/block/zram0/writeback_limit 2>/dev/null)
+  _zbd_mb="NA"
+  if [ -r /sys/block/zram0/bd_stat ]; then
+    read -r _b1 _b2 _ < /sys/block/zram0/bd_stat 2>/dev/null
+    case "$_b2" in ''|*[!0-9]*) ;; *) _zbd_mb="$((_b2 / 256))MB";; esac
+  fi
+  if [ "$_zwbl" = "0" ] && [ ! -f "$MODDIR/run/zram_wbl.keep" ]; then
+    echo "  * UFS 闪存护航 (RAM Plus): 已限流 (writeback_limit=0，纯内存 zram 正常，闪存冷页 ${_zbd_mb})"
+  else
+    echo "  * UFS 闪存护航 (RAM Plus): 原厂回写中 (剩余配额 ${_zwbl:-NA} 页，闪存冷页 ${_zbd_mb})"
+  fi
+else
+  echo "  * UFS 闪存护航 (RAM Plus): 未启用 RAM Plus（纯内存 zram 模式）"
+fi
 echo ""
 
 echo "[4] 最近运行日志 (最近 6 条):"

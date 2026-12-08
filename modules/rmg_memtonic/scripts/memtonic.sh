@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.7（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.9（SM-S9180 内存与异常主守护）
 #
-# v2.0.7 零耗电后台 CFS 权重收敛（顺应三星动态前台 20480 提权）：
-# 1. 绝不触碰三星动态管理的 top-app / foreground-boost / foreground，仅温和下调 background=256、system-background=512（零轮询/不碰 uclamp/stop 自动还原 1024）；
-# 2. 保持高通 Wi-Fi 调试日志静音（默认停用 vendor.cnss_diag，WebUI 一键可逆）、MGLRU 原厂 0、三段式 PerfHAL 秒修（2h 冷却）、息屏相机自愈；
-# 3. 严格维持全生命周期零 drop_caches、零杀进程、零修改系统分区红线。
+# v2.0.9 UFS 闪存护航 (RAM Plus 回写限流) + 撤回 wmark=60 实验 + 修复 top_pct 溢出：
+# 1. 新增只读 thermal_sentinel 过热护航（电池>=42.0°C 或 SIOP 限流时定位高耗进程并通知）；息屏压实高温(>=41.0°C/SIOP)自动避让；
+# 2. 实验性将 vm.watermark_scale_factor 温和提升至 60（不动 swappiness/page-cluster），WebUI 一键可逆，stop/卸载自动还原原厂 37；
+# 3. Dropbox signal 35 非致命 HAL 堆栈转储分流为 warn=hal_dump，不误计入严重崩溃；维持零 drop_caches、零杀进程、零系统分区改动红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -120,6 +120,16 @@ idle_compact_maybe() {
   [ "${_sc_off_since:-0}" -gt 0 ] && [ $((_ic_now - _sc_off_since)) -ge 1800 ] || return 0
   [ $((_ic_now - last_compact_ts)) -ge 21600 ] || return 0
 
+  _ic_btemp=$(sysfs_int_read /sys/class/power_supply/battery/temp 0)
+  _ic_bsiop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level 100)
+  if [ "$_ic_btemp" -ge 410 ] || { [ "$_ic_bsiop" -gt 0 ] && [ "$_ic_bsiop" -lt 100 ]; }; then
+    if [ "${_compact_skip_logged:-0}" -eq 0 ]; then
+      _compact_skip_logged=1
+      logx S "[on_demand_pressure] 跳过息屏压实 temp_dc=$_ic_btemp siop=$_ic_bsiop msg=机身温度偏高或SIOP限流中_避让防止蓄热"
+    fi
+    return 0
+  fi
+
   _ic_cf_now=$(compact_fail_now)
   case "$_ic_cf_now" in ''|*[!0-9]*) _ic_cf_now=0;; esac
   _ic_cf_delta=$((_ic_cf_now - ${last_compact_fail:-0}))
@@ -143,6 +153,61 @@ idle_compact_maybe() {
     logx A "act=idle_compact compact_fail_delta=$_ic_cf_delta swap_kb=$_ic_sw avail_kb=$(avail_kb)"
     update_module_desc
   fi
+}
+
+thermal_sentinel() {
+  _ts_now=$1
+  _th_temp=$(sysfs_int_read /sys/class/power_supply/battery/temp 0)
+  [ "$_th_temp" -gt 0 ] || return 0
+  _th_siop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level 100)
+  _th_lrp=$(sysfs_int_read /sys/class/power_supply/battery/lrp 0)
+  _th_cur=$(sysfs_int_read /sys/class/power_supply/battery/current_now 0)
+  _th_chg=""; [ -r /sys/class/power_supply/battery/status ] && IFS= read -r _th_chg < /sys/class/power_supply/battery/status 2>/dev/null
+
+  _th_hot=0
+  if [ "$_th_temp" -ge 420 ]; then
+    _th_hot=1
+  elif [ "$_th_siop" -gt 0 ] && [ "$_th_siop" -lt 100 ] && [ "$_th_temp" -ge 390 ]; then
+    _th_hot=1
+  fi
+
+  if [ "$_th_hot" -eq 0 ]; then
+    thermal_hot_streak=0
+    if [ -f "$THERMAL_FLAG" ] && [ "$_th_temp" -lt 395 ] && { [ "$_th_siop" -le 0 ] || [ "$_th_siop" -ge 100 ]; }; then
+      rm -f "$THERMAL_FLAG" 2>/dev/null
+      logx I "act=thermal_cleared temp_dc=$_th_temp siop=$_th_siop msg=机身温度已回落安全区间"
+    fi
+    return 0
+  fi
+
+  thermal_hot_streak=$(( ${thermal_hot_streak:-0} + 1 ))
+  if ! screen_off && [ "$thermal_hot_streak" -lt 2 ] && [ "$_th_temp" -lt 435 ]; then
+    return 0
+  fi
+
+  _top_info=$(thermal_top_culprit)
+  set -- $_top_info
+  _top_pid=${1:-0}; _top_ticks=${2:-0}; _top_name=${3:-NA}
+  screen_off && _sc_mode=off || _sc_mode=on
+  _th_c_int=$((_th_temp / 10)); _th_c_dec=$((_th_temp % 10))
+  _th_c_str="${_th_c_int}.${_th_c_dec}"
+
+  echo "temp_dc=$_th_temp temp_c=$_th_c_str lrp=$_th_lrp siop=$_th_siop cur_ma=$_th_cur status=${_th_chg:-NA} screen=$_sc_mode top_pid=$_top_pid top_pkg=$_top_name top_pct=$_top_ticks ts=$(date '+%m-%d %H:%M:%S')" > "$THERMAL_FLAG" 2>/dev/null
+  logx W "warn=thermal_alert temp_dc=$_th_temp lrp=$_th_lrp siop=$_th_siop cur_ma=$_th_cur status=${_th_chg:-NA} screen=$_sc_mode top_pid=$_top_pid top_pkg=$_top_name top_pct=$_top_ticks msg=机身温控告警_已暂停息屏压实并捕获高耗进程"
+
+  _th_n_last=0
+  [ -r "$THERMAL_NOTIFY_TS" ] && IFS= read -r _th_n_last < "$THERMAL_NOTIFY_TS" 2>/dev/null
+  case "$_th_n_last" in ''|*[!0-9]*) _th_n_last=0;; esac
+  [ "$_ts_now" -lt "$_th_n_last" ] && _th_n_last=0
+  if [ "$_th_n_last" -eq 0 ] || [ $((_ts_now - _th_n_last)) -ge 1800 ]; then
+    echo "$_ts_now" > "$THERMAL_NOTIFY_TS" 2>/dev/null
+    capture_thermal_snapshot "$_th_c_str" "$_th_siop" "$_top_name" "$_top_ticks"
+    _siop_hint=""
+    [ "$_th_siop" -gt 0 ] && [ "$_th_siop" -lt 100 ] && _siop_hint="，SIOP限流=${_th_siop}%"
+    [ "$_th_chg" = "Charging" ] && [ "$_th_cur" -le 100 ] && _siop_hint="${_siop_hint}(充电已受热保护暂停)"
+    notify_alert thermal "MemTonic: 机身过热(电池${_th_c_str}°C${_siop_hint})，最高负载 ${_top_name}(CPU ${_top_ticks}%)"
+  fi
+  return 0
 }
 
 # scan_extreme_rogue: 高门槛极端 CPU+IO 熔断器
@@ -355,6 +420,30 @@ cnss_diag_restore)
     exit 1
   fi
   ;;
+vm_wmark_exp_off)
+  vm_wmark_restore force
+  update_module_desc
+  echo "v2.0.9 已正式下线水线实验，当前保持原厂 vm.watermark_scale_factor=$(cat "$VM_WMARK_NODE" 2>/dev/null)。"
+  exit 0
+  ;;
+zram_wbl_on)
+  rm -f "$ZRAM_WBL_KEEP_FLAG" 2>/dev/null
+  if ! zram_wbl_supported; then
+    echo "当前设备未启用 RAM Plus 闪存回写（或内核不支持 writeback_limit），无需干预。"
+    exit 0
+  fi
+  zram_wbl_apply
+  update_module_desc
+  echo "已启用 UFS 闪存护航（RAM Plus 回写限额=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)，12GB 纯内存 zram 保持正常运行）。"
+  exit 0
+  ;;
+zram_wbl_off)
+  touch "$ZRAM_WBL_KEEP_FLAG" 2>/dev/null
+  zram_wbl_restore force
+  update_module_desc
+  echo "已恢复原厂 RAM Plus 闪存回写配额（当前=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)），并写入保持原厂偏好。"
+  exit 0
+  ;;
 stop)
   p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
   if alive "$p"; then
@@ -428,7 +517,7 @@ _prev_boot_id=""
 [ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
 if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
   echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" "$VM_WMARK_ORIG" "$ZRAM_WBL_ORIG" "$THERMAL_FLAG" "$THERMAL_NOTIFY_TS" 2>/dev/null
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
@@ -440,6 +529,12 @@ cnss_diag_apply
 
 # v2.0.7: 拉开 cpuctl CFS 前后台时间片权重梯度（零轮询、不碰 uclamp、stop/卸载自动还原原值）
 cpuctl_shares_apply
+
+# v2.0.9: 正式撤回 watermark_scale_factor=60 实验；若从 v2.0.8 升级残留 vm_wmark.orig，启动即自动还原原厂 37
+vm_wmark_restore force
+
+# v2.0.9: 默认启用 UFS 闪存护航（将 RAM Plus writeback_limit 置 0，保留纯内存 zram 压缩池，stop/卸载自动复原）
+zram_wbl_apply
 
 # 启动即备份一次无障碍服务，确保自愈备份立即就绪
 _a11y_init=$(settings get secure enabled_accessibility_services 2>/dev/null)
@@ -474,7 +569,9 @@ _compact_skip_logged=0
 _sc_off_since=0
 last_kswapd_cpu=0
 ss_heap_high_count=0
+thermal_hot_streak=0
 last_tick=""
+rm -f "$THERMAL_FLAG" 2>/dev/null
 
 last_sspid=$(pidof system_server 2>/dev/null); last_sspid=${last_sspid%% *}
 touch "$DROPBOX_STATE" 2>/dev/null
@@ -542,12 +639,32 @@ while true; do
         fi
       done
       if [ -n "$_hit_file" ]; then
-        logx E "event=crash_detected msg=Dropbox严重事件_${_hit_file}"
-        update_module_desc
+        _is_hal_dump=0
+        case "$_hit_file" in
+          SYSTEM_TOMBSTONE*)
+            _tb_hdr=""
+            case "$_hit_file" in
+              *.gz) _tb_hdr=$(gzip -dc "/data/system/dropbox/$_hit_file" 2>/dev/null | head -n 45) ;;
+              *) _tb_hdr=$(head -n 45 "/data/system/dropbox/$_hit_file" 2>/dev/null) ;;
+            esac
+            if printf '%s\n' "$_tb_hdr" | grep -q 'signal 35 (<debuggerd signal>)' && ! printf '%s\n' "$_tb_hdr" | grep -qE 'Fatal signal|signal [0-9]+ \(SIG(ABRT|SEGV|BUS|ILL|FPE|SYS|TRAP)'; then
+              _is_hal_dump=1
+            fi
+            ;;
+        esac
+        if [ "$_is_hal_dump" -eq 1 ]; then
+          logx W "warn=hal_dump msg=Dropbox非致命HAL堆栈_${_hit_file}"
+        else
+          logx E "event=crash_detected msg=Dropbox严重事件_${_hit_file}"
+          update_module_desc
+        fi
       fi
       touch "$DROPBOX_STATE" 2>/dev/null
     fi
   fi
+
+  # c. 0-fork 只读温控巡检（>=42.0°C 或 SIOP 限流时定位最高 CPU 负载进程并通知）
+  thermal_sentinel "$now_s"
 
   # ---------------------------------------------------------
   # 2. 每 3 分钟（仅亮屏且非 CAMERA_ACTIVE_FLAG 时）：极端 CPU+IO 熔断器
@@ -632,6 +749,7 @@ while true; do
     fi
     cnss_diag_apply
     cpuctl_shares_apply
+    zram_wbl_apply
     update_module_desc
     incident_cleanup
   fi

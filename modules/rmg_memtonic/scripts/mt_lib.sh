@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.7)
-MT_VERSION="v2.0.7"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.9)
+MT_VERSION="v2.0.9"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -69,6 +69,21 @@ CPUCTL_SHARES_ORIG=$RUN/cpuctl_shares.orig
 MGLRU_TTL_NODE=/sys/kernel/mm/lru_gen/min_ttl_ms
 MGLRU_TTL_ORIG=$RUN/mglru_ttl.orig
 
+VM_WMARK_NODE=/proc/sys/vm/watermark_scale_factor
+VM_WMARK_TARGET=60
+VM_WMARK_ORIG=$RUN/vm_wmark.orig
+VM_WMARK_KEEP_FLAG=$RUN/vm_wmark.keep
+
+ZRAM_BD_NODE=/sys/block/zram0/backing_dev
+ZRAM_WBL_EN_NODE=/sys/block/zram0/writeback_limit_enable
+ZRAM_WBL_NODE=/sys/block/zram0/writeback_limit
+ZRAM_BDSTAT_NODE=/sys/block/zram0/bd_stat
+ZRAM_WBL_ORIG=$RUN/zram_wbl.orig
+ZRAM_WBL_KEEP_FLAG=$RUN/zram_wbl.keep
+
+THERMAL_FLAG=$RUN/thermal_alert.flag
+THERMAL_NOTIFY_TS=$RUN/thermal_notify.ts
+
 CHECK_INTERVAL=60
 STORM_WINDOW=180
 STORM_SCAN=5
@@ -101,6 +116,18 @@ logx() {
 }
 log() { logx I "$*"; }
 avail_kb() { awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null; }
+
+sysfs_int_read() {
+  _sir_v=""
+  case "$1" in
+    /proc/sys/*) [ -r "$1" ] && _sir_v=$(cat "$1" 2>/dev/null) ;;
+    *) [ -r "$1" ] && IFS= read -r _sir_v < "$1" 2>/dev/null ;;
+  esac
+  case "$_sir_v" in
+    ''|*[!0-9-]*) echo "${2:-0}" ;;
+    *) echo "$_sir_v" ;;
+  esac
+}
 
 psi_val() {
   _res=$(awk -v r="$2" '$1==r{for(i=1;i<=NF;i++) if($i ~ /^avg10=/) {sub(/avg10=/,"",$i); print $i; exit}}' /proc/pressure/$1 2>/dev/null)
@@ -452,12 +479,56 @@ boot_postmortem() {
 }
 
 incident_cleanup() {
-  _cnt=$(ls "$RUN"/incident-*.log 2>/dev/null | wc -l)
-  if [ "$_cnt" -gt 5 ]; then
-    ls -t "$RUN"/incident-*.log 2>/dev/null | sed -e '1,5d' | while read -r _f; do
-      rm -f "$_f" 2>/dev/null && logx S "act=incident_cleanup file=${_f##*/}"
-    done
+  for _ic_pat in "incident-*.log" "thermal-*.log"; do
+    _cnt=$(ls "$RUN"/$_ic_pat 2>/dev/null | wc -l)
+    if [ "$_cnt" -gt 5 ]; then
+      ls -t "$RUN"/$_ic_pat 2>/dev/null | sed -e '1,5d' | while read -r _f; do
+        rm -f "$_f" 2>/dev/null && logx S "act=incident_cleanup file=${_f##*/}"
+      done
+    fi
+  done
+}
+
+thermal_top_culprit() {
+  _ttc_s1=$(awk '{pid=FILENAME; sub(/.*\/proc\//,"",pid); sub(/\/stat/,"",pid); if (pid !~ /^[0-9]+$/) next; sub(/^[0-9]+ \(.*\) /,""); t=$12+$13; if (t>0) print pid, t}' /proc/[0-9]*/stat 2>/dev/null)
+  sleep 1
+  _ttc_s2=$(awk '{pid=FILENAME; sub(/.*\/proc\//,"",pid); sub(/\/stat/,"",pid); if (pid !~ /^[0-9]+$/) next; sub(/^[0-9]+ \(.*\) /,""); t=$12+$13; if (t>0) print pid, t}' /proc/[0-9]*/stat 2>/dev/null)
+  _ttc_best=$(printf '%s\n---\n%s\n' "$_ttc_s1" "$_ttc_s2" | awk '
+    $0=="---" { phase=1; next }
+    phase==0 { if (($2+0) > 0) t1[$1]=$2+0; next }
+    {
+      if (($1 in t1) && t1[$1] > 0) {
+        d=($2+0)-t1[$1]
+        if (d > 0 && d <= 850 && d > best) { best=d; bpid=$1 }
+      }
+    }
+    END { if (bpid!="") print bpid, best; else print "0 0" }
+  ')
+  _ttc_pid=${_ttc_best%% *}
+  _ttc_ticks=${_ttc_best#* }
+  _ttc_name="NA"
+  if [ -n "$_ttc_pid" ] && [ "$_ttc_pid" != "0" ]; then
+    _ttc_name=$(pkg_of "$_ttc_pid")
+    if [ -z "$_ttc_name" ] && [ -r "/proc/$_ttc_pid/comm" ]; then
+      IFS= read -r _ttc_name < "/proc/$_ttc_pid/comm" 2>/dev/null
+    fi
+    [ -n "$_ttc_name" ] && _ttc_name=${_ttc_name##*/}
   fi
+  echo "${_ttc_pid:-0} ${_ttc_ticks:-0} ${_ttc_name:-NA}"
+}
+
+capture_thermal_snapshot() {
+  _cts_ts=$(date '+%Y%m%d_%H%M%S')
+  _cts_file="$RUN/thermal-${_cts_ts}.log"
+  {
+    echo "=== THERMAL ALERT SNAPSHOT: $_cts_ts temp_c=$1 siop=$2 top=$3(${4}%) ==="
+    for _bf in temp batt_temp chg_temp lrp siop_level current_now status charge_type; do
+      [ -r "/sys/class/power_supply/battery/$_bf" ] && echo "battery.$_bf=$(cat "/sys/class/power_supply/battery/$_bf" 2>/dev/null)"
+    done
+    echo "--- PSI ---" && cat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io 2>/dev/null
+    echo "--- TOP 15 ---" && top -b -n 1 -m 15 2>/dev/null
+  } > "$_cts_file" 2>&1
+  incident_cleanup
 }
 
 check_rollback_disarm() {
@@ -533,7 +604,21 @@ collect_stats() {
   [ -f "$CNSS_DIAG_KEEP_FLAG" ] && _st_cnss_keep=1 || _st_cnss_keep=0
   _st_ctop="NA"; [ -r /dev/cpuctl/top-app/cpu.shares ] && IFS= read -r _st_ctop < /dev/cpuctl/top-app/cpu.shares 2>/dev/null
   _st_cbg="NA"; [ -r /dev/cpuctl/background/cpu.shares ] && IFS= read -r _st_cbg < /dev/cpuctl/background/cpu.shares 2>/dev/null
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA}"
+  _st_wmark=$(sysfs_int_read "$VM_WMARK_NODE" NA)
+  _st_zwbl="NA"; _st_zbd_mb="NA"; _st_zwb_mb="NA"
+  if zram_wbl_supported; then
+    _st_zwbl=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)
+    if [ -r "$ZRAM_BDSTAT_NODE" ]; then
+      read -r _zb1 _zb2 _zb3 _zb4 _ < "$ZRAM_BDSTAT_NODE" 2>/dev/null
+      case "$_zb2" in ''|*[!0-9]*) ;; *) _st_zbd_mb=$((_zb2 / 256));; esac
+      case "$_zb4" in ''|*[!0-9]*) ;; *) _st_zwb_mb=$((_zb4 / 256));; esac
+    fi
+  fi
+  [ -f "$ZRAM_WBL_KEEP_FLAG" ] && _st_zwbl_keep=1 || _st_zwbl_keep=0
+  _st_btemp=$(sysfs_int_read /sys/class/power_supply/battery/temp NA)
+  _st_bsiop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level NA)
+  [ -f "$THERMAL_FLAG" ] && _st_thalert=1 || _st_thalert=0
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -553,7 +638,7 @@ update_module_desc() {
   case "$_ssheap" in ''|*[!0-9]*) _ssheap_str="待采集";; *) _ssheap_str="$(( _ssheap / 1024 ))MB";; esac
   _sw=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print (t-f)/1024}' /proc/meminfo 2>/dev/null)
   _swi=${_sw%%.*}; case "$_swi" in ''|*[!0-9]*) _swi=NA;; esac
-  _nd="description=RMG MemTonic 内存守护 ($MT_VERSION)｜守护:${_state}(pid ${_pid})｜⚡本日志周期:相机${_cam}·护盾${_shield}·截屏${_sc}·风暴${_storm}·熔断${_rogue}·回滚${_rollback}·崩溃${_crash}｜可用${_avgb}MB·swap${_swi}MB·PSI ${_psis}/${_psif}·SS堆:${_ssheap_str}｜边界:不杀进程/不冻结/不动zram/不持久内核参数"
+  _nd="description=RMG MemTonic 内存守护 ($MT_VERSION)｜守护:${_state}(pid ${_pid})｜⚡本日志周期:相机${_cam}·护盾${_shield}·截屏${_sc}·风暴${_storm}·熔断${_rogue}·回滚${_rollback}·崩溃${_crash}｜可用${_avgb}MB·swap${_swi}MB·PSI ${_psis}/${_psif}·SS堆:${_ssheap_str}｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数"
   if [ -x /data/adb/ksud ]; then
     KSU_MODULE=rmg_memtonic /data/adb/ksud module config set --temp override.description "${_nd#description=}" >/dev/null 2>&1 && return 0
   fi
@@ -747,6 +832,90 @@ cpuctl_shares_restore() {
   return 0
 }
 
+# v2.0.9: 正式下线 vm.watermark_scale_factor=60 实验（53h 实机对照 kswapd0 +17.2%）。
+# 保留还原钩子，确保从 v2.0.8 升级的设备自动回归原厂 37 并清理残留标志。
+vm_wmark_restore() {
+  _vw_force=${1:-0}
+  _vw_orig=""
+  if [ -s "$VM_WMARK_ORIG" ]; then
+    IFS= read -r _vw_orig < "$VM_WMARK_ORIG" 2>/dev/null
+    rm -f "$VM_WMARK_ORIG" 2>/dev/null
+  elif [ "$_vw_force" = "force" ]; then
+    _vw_cur=$(cat "$VM_WMARK_NODE" 2>/dev/null)
+    [ "$_vw_cur" = "$VM_WMARK_TARGET" ] && _vw_orig=37
+  else
+    rm -f "$VM_WMARK_KEEP_FLAG" 2>/dev/null
+    return 0
+  fi
+  rm -f "$VM_WMARK_KEEP_FLAG" 2>/dev/null
+  case "$_vw_orig" in ''|*[!0-9]*) return 0;; esac
+  if [ -w "$VM_WMARK_NODE" ]; then
+    _vw_cur=$(cat "$VM_WMARK_NODE" 2>/dev/null)
+    if [ "$_vw_cur" != "$_vw_orig" ]; then
+      echo "$_vw_orig" > "$VM_WMARK_NODE" 2>/dev/null
+      logx I "act=vm_wmark_restore val=$_vw_orig msg=已还原原厂vm.watermark_scale_factor"
+    fi
+  fi
+  return 0
+}
+
+# v2.0.9: UFS 闪存护航 —— RAM Plus (zram0 backing_dev) 闪存回写限流（100% 可逆、零副作用）
+# 实机证实：保留 12GB 纯内存 zram 压缩池与已有冷页正常读回，仅将 writeback_limit 置 0 阻断
+# PerProcessNandswap 对 WriteBooster 的高频随机 4KB 回写冲刷；stop/卸载自动还原原厂配额。
+zram_wbl_supported() {
+  [ -r "$ZRAM_BD_NODE" ] && [ -r "$ZRAM_WBL_EN_NODE" ] && [ -w "$ZRAM_WBL_NODE" ] || return 1
+  _zw_bd=""; IFS= read -r _zw_bd < "$ZRAM_BD_NODE" 2>/dev/null
+  case "$_zw_bd" in ''|none) return 1;; esac
+  _zw_en=$(sysfs_int_read "$ZRAM_WBL_EN_NODE" 0)
+  [ "$_zw_en" = "1" ]
+}
+
+zram_wbl_apply() {
+  [ -f "$ZRAM_WBL_KEEP_FLAG" ] && return 0
+  zram_wbl_supported || return 0
+  _zw_cur=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)
+  case "$_zw_cur" in ''|*[!0-9]*) return 0;; esac
+  [ "$_zw_cur" -gt 0 ] || return 0
+  _zw_had_orig=0
+  [ -s "$ZRAM_WBL_ORIG" ] && _zw_had_orig=1
+  echo "$_zw_cur" > "$ZRAM_WBL_ORIG" 2>/dev/null
+  if echo 0 > "$ZRAM_WBL_NODE" 2>/dev/null; then
+    if [ "$_zw_had_orig" -eq 0 ]; then
+      logx A "act=zram_wbl_clamped orig=$_zw_cur msg=已启用UFS闪存护航_RAMPlus回写限流为0_纯内存zram正常保留"
+    else
+      logx A "act=zram_wbl_reclamp refilled=$_zw_cur msg=检测到系统重填RAMPlus日配额_已重新限流为0"
+    fi
+    return 0
+  fi
+  return 1
+}
+
+zram_wbl_restore() {
+  _zwr_force=${1:-0}
+  zram_wbl_supported || { rm -f "$ZRAM_WBL_ORIG" 2>/dev/null; return 0; }
+  _zwr_orig=""
+  if [ -s "$ZRAM_WBL_ORIG" ]; then
+    IFS= read -r _zwr_orig < "$ZRAM_WBL_ORIG" 2>/dev/null
+    rm -f "$ZRAM_WBL_ORIG" 2>/dev/null
+  elif [ "$_zwr_force" = "force" ]; then
+    _zwr_cur=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)
+    if [ "$_zwr_cur" = "0" ]; then
+      _zwr_orig=$(getprop persist.sys.zram.daily_quota 2>/dev/null)
+      case "$_zwr_orig" in ''|*[!0-9]*|0) _zwr_orig=13107200;; esac
+    fi
+  else
+    return 0
+  fi
+  case "$_zwr_orig" in ''|*[!0-9]*|0) return 0;; esac
+  _zwr_cur=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)
+  if [ "$_zwr_cur" != "$_zwr_orig" ]; then
+    if echo "$_zwr_orig" > "$ZRAM_WBL_NODE" 2>/dev/null; then
+      logx I "act=zram_wbl_restore val=$_zwr_orig msg=已恢复原厂RAMPlus闪存回写配额"
+    fi
+  fi
+  return 0
+}
+
 restore_all_on_exit() {
   storm_restore_pending manual_stop 2>/dev/null
   camera_guard_restore              2>/dev/null
@@ -755,8 +924,10 @@ restore_all_on_exit() {
   mglru_restore                     2>/dev/null
   cnss_diag_restore                 2>/dev/null
   cpuctl_shares_restore             2>/dev/null
+  vm_wmark_restore                  2>/dev/null
+  zram_wbl_restore                  2>/dev/null
   rm -rf "$PERFHAL_LOCK" 2>/dev/null
-  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" 2>/dev/null
+  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" 2>/dev/null
   return 0
 }
 

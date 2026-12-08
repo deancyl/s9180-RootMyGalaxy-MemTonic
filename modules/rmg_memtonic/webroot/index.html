@@ -205,6 +205,8 @@
   <div class="foldbody">
     <div class="foldhint">保护与状态细节与 8 类保护计数 <button type="button" class="ib" data-info="crisis">i</button></div>
     <div class="kvrow"><span class="k">全域相机护航</span><b id="st_camera_guard" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">电池温度 / SIOP</span><b id="st_thermal" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">UFS 闪存护航 (RAM Plus)</span><b id="st_zram_wbl" class="mono">--</b></div>
     <div class="kvrow"><span class="k">高通 PerfHAL 请求池</span><b id="st_perfhal" class="mono">--</b></div>
     <div class="kvrow"><span class="k">Wi-Fi 诊断日志静音</span><b id="st_cnss_diag" class="mono">--</b></div>
     <div class="kvrow"><span class="k">CFS 前后台权重</span><b id="st_cpuctl" class="mono">--</b></div>
@@ -281,6 +283,13 @@
       </button>
     </div>
     <div class="oprow">
+      <div class="opdesc" id="zram_wbl_desc">默认将 RAM Plus 闪存回写限额置 0，阻断 PerProcessNandswap 对 WriteBooster 的高频随机 4KB 冲刷；12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作，stop/卸载自动复原原厂配额 <button type="button" class="ib" data-info="btn-zram-wbl">i</button></div>
+      <button class="wide" data-act="toggle_zram_wbl" id="btn_zram_wbl">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6"/><path d="M12 18v4"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="M2 12h6"/><path d="M16 12h6"/></svg>
+        切换 UFS 闪存护航 (RAM Plus)
+      </button>
+    </div>
+    <div class="oprow">
       <div class="opdesc">高通 Perflock 请求池耗尽且暂不便锁屏时，手动平滑重建 perf-hal-2-3 <button type="button" class="ib" data-info="btn-perfhal">i</button></div>
       <button class="wide" data-act="recycle_perfhal">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -339,12 +348,12 @@
 
   // ---------- 2. busy 单飞管理（秒计 + 看门狗） ----------
   var busy = false, busyTimer = null, busyStart = 0, BUSY_WATCHDOG = 60000;
-  var buttons = [], startBlocked = false, cnssDiagUnavailable = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
+  var buttons = [], startBlocked = false, cnssDiagUnavailable = false, zramWblUnavailable = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
   function setDisabled(d){
     for (var i=0;i<buttons.length;i++){
       var b = buttons[i];
       var act = b.getAttribute('data-act');
-      b.disabled = d || (startBlocked && act === 'start') || (cnssDiagUnavailable && act === 'toggle_cnss_diag');
+      b.disabled = d || (startBlocked && act === 'start') || (cnssDiagUnavailable && act === 'toggle_cnss_diag') || (zramWblUnavailable && act === 'toggle_zram_wbl');
     }
   }
   function busyOn(label){
@@ -416,7 +425,7 @@
     refresh: {t:'自动刷新', b:'面板每 30 秒重新读一次状态，只在页面可见时执行，不额外唤醒手机。点「刷新」可立刻重读一次，不改变任何设置。'},
     psi: {t:'内存压力', b:'两个百分比是 PSI（Pressure Stall Information）avg10 读数：前一个表示「有些任务因内存慢下来」的时间占比，后一个表示「全部任务都卡住」的占比。\n数值越高越卡；达到 30% 会标红。数值来自 collect_stats 的 psi_s10 / psi_f10。'},
     heap: {t:'系统核心内存', b:'指 system_server 的 Java 堆占用（MB）。\n采用零 Binder 流式读取 /proc/pid/smaps 中 4 类 Dalvik 匿名堆段。\n阈值：440 预警（安全手动软重启窗口建议）、470 告警、496 OOM 线。\n刻度条按 496MB 归一化。'},
-    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\nWi-Fi 诊断日志静音 = 默认通过 stop vendor.cnss_diag 停用独立调试日志写入服务，保留 cnss-daemon 通信，stop/卸载自动 start 复原；\nCFS 前后台权重 = 保留三星原厂前台动态提权（20480），仅下调后台权重（background=256 / sys-bg=512），零轮询、不碰 uclamp，stop/卸载自动还原原厂 1024；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
+    crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n只读温控过热护航 = 0-fork 监测电池温度(>=42.0°C)与三星 SIOP 限流，自动避让息屏压实并捕获最高耗电进程(不杀进程/不绕过温控)；\nUFS 闪存护航 (RAM Plus) = 保留 12GB 纯内存 zram 压缩池与已有冷页读回，仅将 /sys/block/zram0/writeback_limit 置 0 阻断 PerProcessNandswap 对 WriteBooster 的高频随机 4KB 回写，stop/卸载自动还原原厂配额；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\nWi-Fi 诊断日志静音 = 默认通过 stop vendor.cnss_diag 停用独立调试日志写入服务，保留 cnss-daemon 通信，stop/卸载自动 start 复原；\nCFS 前后台权重 = 保留三星原厂前台动态提权（20480），仅下调后台权重（background=256 / sys-bg=512），零轮询、不碰 uclamp，stop/卸载自动还原原厂 1024；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
     counts: {t:'保护记录怎么读', b:'「本周期事件」指本日志周期内 8 类保护动作的累计次数；日志超过 512KB 自动截断后从零重新计数（v1.13.0 起由 256KB 上调）。\n「已触发」表示这一类真的动过；「待命中」表示条件没满足、没做任何调整。下面「每一类具体管什么」保留原始口径与触发条件，供排查用。'},
     constraints: {t:'运行状态与限制', b:'眼镜与蓝牙调度：已将雷鸟 com.rayneo.venus.pub 纳入白名单并实行消费者平权保护，免受任何降权或锁核干预。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
     rollback: {t:'什么是未完成的更新回滚', b:'staged rollback 是系统已下载、等待重启生效的更新回滚会话（state=enabling）。\n此时重启可能触发完整重启并丢失临时 root，因此面板显示「禁止重启」，并抑制自动重启建议。模块绝不代执行任何重启，请先手动核查回滚状态。'},
@@ -427,6 +436,8 @@
     'btn-restart': {t:'「重新启动保护」会做什么', b:'先全部停下、再重新拉起 2 个核心守护，约 5-10 秒没有护航；所有调整会原样还原。\n⚠ 24h A/B 基线期重启守护会污染基线，仅在必要时使用。\n技术细节：memtonic.sh stop → service.sh 幂等拉起，不调用阻塞式 restart。'},
     'btn-fr9': {t:'极端应急护盾 (FR-9 极高阈值开关)', b:'默认关闭，100% 交还三星官方 /top-app、/sf 与 WALT 调度器。\n开启后仅在真正极端卡死临界（mem PSI ≥35% 或 cpu PSI ≥60%）才对前台主线程与 RenderThread 施加 15 秒温和提权 -10，结束后自动无损还原。开关状态持久化在 run/fr9_extreme.enable。'},
     'btn-cnss-diag': {t:'Wi-Fi 诊断日志静音 (vendor.cnss_diag)', b:'三星/高通机型上的 vendor.cnss_diag 是独立的 oneshot 调试日志写入服务（与负责 Wi-Fi 硬件的 cnss-daemon 分离），在 Wi-Fi/蓝牙共存场景下可能持续狂写 /data/vendor/log/wifi/ 并消耗后台 CPU。\n默认停用该调试服务以降低发热和闪存擦写；不修改系统分区，点击可随时一键恢复原厂运行，暂停或卸载模块时也会自动执行 start vendor.cnss_diag 复原。'},
+    'btn-zram-wbl': {t:'UFS 闪存护航 (RAM Plus 回写限流)', b:'实机监测显示三星 8GB RAM Plus 默认日配额高达 ~50GB/天，11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 回写，且 PerProcessNandswap 会反复激活 UFS WriteBooster 加速颗粒磨损。\n本开关不改系统分区、不动 zram 容量与压缩算法（12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作），仅运行时将 /sys/block/zram0/writeback_limit 置 0 暂停闪存冲刷，并每小时防跨日重填。\n点击可随时一键恢复原厂配额（持久化在 run/zram_wbl.keep），暂停保护或卸载模块也会自动复原。'},
+    'alert-thermal': {t:'机身温控过热护航', b:'检测到电池温度 >=42.0°C 或三星 SIOP 已激活热限流。模块已自动跳过息屏内存压实防蓄热，并抓拍当前最高 CPU 占用进程。\n模块绝不会强杀应用或绕过三星充电保护；若充电变慢或充不进，请先关闭提示的高耗应用并降温至 38°C 以下。'},
     'btn-perfhal': {t:'平滑重建 PerfHAL 请求池', b:'高通 perf-hal-2-3 长期运行后可能出现 Perflock 请求池耗尽，导致系统提频失效。\n默认在锁屏后 5 秒内自动无感重建；若当前连续亮屏暂不便锁屏，可点此手动触发一次 stop/start perf-hal-2-3。拍照、录像或通话期间请勿手动点击。'},
     'alert-perfhal': {t:'PerfHAL 请求池已耗尽', b:'高通 ANDR-PERF-MPCTL 持续报 Perflock Submit request limit reached，三星与系统交互提频均已失效。\n按电源键锁屏 5～10 秒即可触发自动无感重建；若暂不便锁屏，也可展开「更多操作」点击「平滑重建 PerfHAL 请求池」。'},
     'btn-refresh': {t:'「刷新」会做什么', b:'立刻重新读取一次状态，不改变任何设置、不动保护进程、不重启任何东西。'},
@@ -438,7 +449,7 @@
     'alert-paging': {t:'内存很吃紧', b:'灾难级换页风暴：majflt >10 万/60s，属软重启前兆。建议关闭大型后台应用；模块不会代执行重启。'},
     'alert-rss': {t:'系统占用持续上涨', b:'RSS 膨胀趋势：system_server native 内存持续上升，Java 堆水位管不了，建议关注。'},
     'alert-suppressed': {t:'重启建议被按住', b:'存在 staged rollback，重启可能触发完整重启丢 root；模块绝不代执行任何重启，请先核查 rollback。'},
-    safety: {t:'安全边界（完整技术口径）', b:'不杀进程 / 不冻结 / 不动 zram / 不持久修改内核参数 / 不刷写任何分区；提权与降权均逐线程、逐一记录、可无损还原（nice ≤ -10 的既有特权线程不反向降级）；前台应用与相机调用享最高优先级；蓝牙音频与播放中应用不干预；微信消息实时性不受影响；软重启仅为倒数第二手段，模块绝不代执行，须由您手动判断；所有改动仅在临时 root 会话内生效、可验证可回滚。'}
+    safety: {t:'安全边界（完整技术口径）', b:'不杀进程 / 不冻结 / 保留纯内存 zram（仅可逆限流闪存回写）/ 不持久修改内核参数 / 不刷写任何分区；提权与降权均逐线程、逐一记录、可无损还原（nice ≤ -10 的既有特权线程不反向降级）；前台应用与相机调用享最高优先级；蓝牙音频与播放中应用不干预；微信消息实时性不受影响；软重启仅为倒数第二手段，模块绝不代执行，须由您手动判断；所有改动仅在临时 root 会话内生效、可验证可回滚。'}
   };
   function infoBox(key){
     var d = INFO_DEFS[key];
@@ -650,7 +661,7 @@
   }
   /* @pure-functions-end */
 
-  var fr9Enabled = false, cnssDiagSilenced = true;
+  var fr9Enabled = false, cnssDiagSilenced = true, zramWblClamped = true;
   function renderStatus(kv){
     var running = kv.state === 'running';
     fr9Enabled = kv.fr9_extreme === '1';
@@ -658,6 +669,43 @@
     var cnssKeep = kv.cnss_diag_keep === '1';
     cnssDiagUnavailable = (cnssSvc === 'NA');
     cnssDiagSilenced = (!cnssDiagUnavailable && cnssSvc === 'stopped' && !cnssKeep);
+    var zwVal = kv.zram_wbl || 'NA';
+    var zwKeep = kv.zram_wbl_keep === '1';
+    var zbdMb = kv.zram_bd_mb || 'NA';
+    zramWblUnavailable = (zwVal === 'NA' || !zwVal);
+    zramWblClamped = (!zramWblUnavailable && zwVal === '0' && !zwKeep);
+    var thEl = document.getElementById('st_thermal');
+    if (thEl){
+      var btDc = parseInt(kv.batt_temp_dc, 10);
+      var bSiop = parseInt(kv.batt_siop, 10);
+      if (isNaN(btDc)){
+        thEl.textContent = '--';
+      } else {
+        var cStr = (btDc / 10).toFixed(1) + '°C';
+        var sStr = isNaN(bSiop) ? '' : (' · SIOP ' + bSiop + '%');
+        var tCls = (kv.thermal_alert === '1' || btDc >= 420 || (!isNaN(bSiop) && bSiop > 0 && bSiop < 100)) ? 'b-warn' : 'b-ok';
+        thEl.innerHTML = '<span class="badge ' + tCls + '">' + cStr + sStr + '</span>';
+      }
+    }
+    var zwEl = document.getElementById('st_zram_wbl');
+    if (zwEl){
+      var bdHint = (zbdMb !== 'NA') ? (' · 冷页 ' + escapeHtml(zbdMb) + 'MB') : '';
+      if (zramWblUnavailable){
+        zwEl.innerHTML = '<span class="badge b-mut">未开启 RAM Plus</span>';
+      } else if (zwVal === '0' && !zwKeep){
+        zwEl.innerHTML = '<span class="badge b-ok">已限流 · 0 写回' + bdHint + '</span>';
+      } else if (zwKeep){
+        zwEl.innerHTML = '<span class="badge b-mut">保持原厂回写' + bdHint + '</span>';
+      } else {
+        var remGb = (parseInt(zwVal, 10) * 4 / 1048576);
+        var remStr = isNaN(remGb) ? escapeHtml(zwVal) : (remGb.toFixed(1) + 'GB');
+        zwEl.innerHTML = '<span class="badge b-warn">原厂回写 · 余 ' + remStr + bdHint + '</span>';
+      }
+    }
+    var btnZw = document.getElementById('btn_zram_wbl');
+    if (btnZw){
+      btnZw.lastChild.nodeValue = zramWblClamped ? ' 恢复原厂 RAM Plus 闪存回写' : ' 启用 UFS 闪存护航（回写限流为 0）';
+    }
     var cdEl = document.getElementById('st_cnss_diag');
     if (cdEl){
       if (cnssDiagUnavailable){
@@ -856,12 +904,12 @@
       // UI-R3: 每个 flag 附带 mtime（stat -c %Y），前端据此判断时效——11-06 的
       // boot_context.flag 一直存在，旧实现「存在即告警」会让历史提示永久挂在首屏。
       var snapCmd = 'ls -t ' + BASE + '/run/blackbox-*.log 2>/dev/null | head -5; echo ---; for f in $(ls -t ' + BASE + '/run/incident-*.log 2>/dev/null | head -5); do echo "${f##*/} | $(head -n 1 $f 2>/dev/null)"; done; '
-        + 'for _nf in soft_reboot_advised boot_context rollback_warn paging_storm rss_warn reboot_suppressed; do echo ---; _f=' + BASE + '/run/$_nf.flag; [ -f "$_f" ] && { cat "$_f"; echo; echo "_mtime=$(stat -c %Y "$_f" 2>/dev/null)"; }; done';
+        + 'for _nf in soft_reboot_advised boot_context rollback_warn paging_storm rss_warn reboot_suppressed thermal_alert; do echo ---; _f=' + BASE + '/run/$_nf.flag; [ -f "$_f" ] && { cat "$_f"; echo; echo "_mtime=$(stat -c %Y "$_f" 2>/dev/null)"; }; done';
       var r2 = await execCmd(snapCmd + stateCmd, 15000);
       var parts = (r2.stdout || '').split('---');
       // P2 审查修复：第二次 exec 失败/分段异常不再静默降级（原实现会让状态区显示 -- 却无任何提示）
-      if (r2.errno !== 0 || !r2.stdout || parts.length < 11){
-        showErr('状态明细读取不完整（errno=' + r2.errno + '，分段 ' + parts.length + '/11）：部分数字会显示 --，上面的主状态仍有效，点「刷新」再试一次。');
+      if (r2.errno !== 0 || !r2.stdout || parts.length < 12){
+        showErr('状态明细读取不完整（errno=' + r2.errno + '，分段 ' + parts.length + '/12）：部分数字会显示 --，上面的主状态仍有效，点「刷新」再试一次。');
       } else {
         showErr('');
       }
@@ -869,16 +917,17 @@
       renderSnap('inc', parts[1]);
       // UI-R3: flag 带 mtime —— 解析出内容与"多久以前"，用于时效判定
       var _fa = parseFlag(parts[2]), _fb = parseFlag(parts[3]), _fr = parseFlag(parts[4]);
-      var _fp = parseFlag(parts[5]), _fs = parseFlag(parts[6]), _fu = parseFlag(parts[7]);
+      var _fp = parseFlag(parts[5]), _fs = parseFlag(parts[6]), _fu = parseFlag(parts[7]), _ft = parseFlag(parts[8]);
       var adv = _fa.body, advAge = _fa.age;
       var bootc = _fb.body, bootAge = _fb.age;
       var rollw = _fr.body, rollAge = _fr.age;
       var pagestrm = _fp.body, pageAge = _fp.age;
       var rsswarn = _fs.body, rssAge = _fs.age;
       var suppr = _fu.body, supprAge = _fu.age;
-      var st = parseKv(parts[8] || '');
-      var cr = parseKv(parts[9] || '');
-      var rb = parseKv(parts[10] || '');
+      var thflag = _ft.body, thAge = _ft.age;
+      var st = parseKv(parts[9] || '');
+      var cr = parseKv(parts[10] || '');
+      var rb = parseKv(parts[11] || '');
 
       // P0-2: 版本 / 双守护 / root / FR-RN1 旁路 / rollback enabling
       set('st_ver', st.ver || '--');
@@ -915,6 +964,12 @@
           desc:'系统交互提频暂时受限；按电源键锁屏 5 秒即自动无感重建。',
           action:'锁屏数秒自动修复，或在「更多操作」手动重建', info:'alert-perfhal', raw:''});
       }
+      if (thflag && isFresh(thAge, STALE_SEC)) {
+        var thkv = parseKv(thflag);
+        alerts.push({level:'warn', icon:'🌡', title:'机身过热告警（电池 ' + escapeHtml(thkv.temp_c || '?') + '°C）',
+          desc:'（' + agoText(thAge) + '）SIOP=' + escapeHtml(thkv.siop || '?') + '% · 最高 CPU：' + escapeHtml(thkv.top_pkg || '未知') + '（' + escapeHtml(thkv.top_pct || '0') + '%）；已自动避让息屏内存压实。',
+          action:'若充电受限，请暂停该高耗应用并降温', info:'alert-thermal', raw:thflag});
+      } else _stale('温控告警', thflag, thAge);
       if (adv && isFresh(advAge, STALE_SEC)) {
         var at = adviseText(adv);          // P1-3: 按 flag 的 reason= 给出对应解释
         alerts.push({level:'warn', icon:'⚠', title:'建议由你手动重启一次',
@@ -1032,6 +1087,25 @@
     }
     refresh();
   }
+  async function doToggleZramWbl(){
+    if (zramWblUnavailable) return;
+    var nextClamp = !zramWblClamped;
+    var ok = await confirmBox(nextClamp
+      ? '确认启用「UFS 闪存护航（RAM Plus 回写限流）」？\n\n仅将 /sys/block/zram0/writeback_limit 置 0，阻断 PerProcessNandswap 对闪存 WriteBooster 的高频随机 4KB 冲刷。\n12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作；暂停保护、卸载或点击本按钮均可秒级恢复原厂配额。'
+      : '确认恢复原厂 RAM Plus 闪存回写？\n\n将立即恢复原厂 writeback_limit 配额并写入保持原厂偏好（run/zram_wbl.keep）。');
+    if (!ok) return;
+    if (!busyOn(nextClamp ? '启用闪存护航' : '恢复原厂回写')) return;
+    var sub = nextClamp ? 'zram_wbl_on' : 'zram_wbl_off';
+    var r = await execCmd('sh ' + BASE + '/scripts/memtonic.sh ' + sub, 20000);
+    busyOff();
+    var out = (r.stdout || '').trim() || (r.stderr || '').trim();
+    if (r.errno === 0){
+      showMsg(out || (nextClamp ? '已启用 UFS 闪存护航。' : '已恢复原厂 RAM Plus 回写配额。'), 'ok');
+    } else {
+      showMsg(out || ('切换失败（errno=' + r.errno + '）'), 'err');
+    }
+    refresh();
+  }
   async function doRecyclePerfhal(){
     var ok = await confirmBox('确认手动平滑重建高通 PerfHAL（perf-hal-2-3）？\n\n会短暂重启提频 HAL（约 1-2 秒）释放 Perflock 请求池。\n请避免在拍照、录像或通话瞬间执行。');
     if (!ok) return;
@@ -1057,6 +1131,7 @@
       case 'refresh': refresh(); break;
       case 'toggle_fr9': doToggleFr9(); break;
       case 'toggle_cnss_diag': doToggleCnssDiag(); break;
+      case 'toggle_zram_wbl': doToggleZramWbl(); break;
       case 'recycle_perfhal': doRecyclePerfhal(); break;
       default: showMsg('未知操作：' + act, 'err'); break;
     }

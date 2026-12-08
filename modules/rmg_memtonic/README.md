@@ -1,8 +1,12 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.7 (vc77) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.9 (vc79) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.9 (vc79)（2026-12-08）**：基于 `v2.0.8` 53.5 小时真机对照审计与 UFS 闪存磨损深挖的精准迭代：**上线 UFS 闪存护航（RAM Plus 回写限流）+ 正式撤回 `wmark=60` 实验回归原厂 `37` + 修复温控 `top_pct` 溢出 Bug**。① **UFS 闪存护航（`zram_wbl`）**——实机证实三星 8GB RAM Plus 在 11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 写回并反复激活 UFS WriteBooster（`wb_life_time_est=0x05`）；本版默认将 `/sys/block/zram0/writeback_limit` 置 `0` 并每小时防跨日重填，实测 25 秒零回写、零报错、零 WriteBooster 激活，**12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作**；支持 WebUI 一键恢复原厂配额（`run/zram_wbl.keep`），`stop`/卸载自动复原；② **撤回 `vm.watermark_scale_factor=60` 实验**——53.5 小时实测 `kswapd0` 平均 CPU 消耗 +17.2%（`155.2 → 181.9 s/h`），本版彻底下线该实验并在启动时自动将旧版升级机还原至原厂 `37`；③ **修复 `thermal_top_culprit()` `top_pct` 溢出 Bug**——改用每行 `FILENAME` 精确解析 + 贪婪正则剥离 comm + `t1>0` 与 8 核单秒物理上限（`<=850` ticks）校验，根治并发进程退出导致的数百万 ticks 假溢出。
+
+- **v2.0.8 (vc78)（2026-12-06）**：基于 12-06 全量真机只读取证与 45 秒水线对照实测上线**温控过热护航 + 温和内存水线实验(37→60) + Dropbox 非致命 HAL 堆栈分流**。① **只读温控过热护航（`thermal_sentinel`）**——每轮主循环 0-fork 读取电池温度与三星 `SIOP` 状态；当电池 `>=42.0°C`（亮屏需连续 2 轮或 `>=43.5°C`，息屏立即触发）或 `SIOP<100` 且 `>=39.0°C` 时，执行一次 1 秒 `/proc` 快照精准定位最高 CPU 负载进程并通知预警，回落 `<39.5°C` 自动消警；同时 `idle_compact_maybe()` 在 `>=41.0°C` 或 SIOP 限流时自动避让防蓄热（绝不杀进程、不强行绕过充电温控）；② **`vm.watermark_scale_factor` 温和实验版（37→60，100% 可逆）**——保留三星原厂 `swappiness=145`、`page-cluster=0` 与 8GB RAM Plus 原封不动，仅温和提升水线由 `37`（Normal low=50.3MB）至 `60`（low=74.6MB，+48% 缓冲），45 秒实测 `allocstall=0`、`MemAvailable` 几无损耗；支持 WebUI 一键恢复原厂 `37`，`stop` 与卸载自动还原；③ **Dropbox `signal 35` HAL 堆栈分流**——`SYSTEM_TOMBSTONE*.txt.gz` 若为非致命 `signal 35 (<debuggerd signal>)` 堆栈转储不再计入 `event=crash_detected`。
 
 - **v2.0.7 (vc77)（2026-12-02）**：基于本机内核 CFS 实测压测与安全审计，上线**零额外耗电的后台 CFS 权重收敛（`cpuctl cpu.shares`）**。① **真机排雷与顺应官方**：实测三星原厂在亮屏交互期会动态将 `top-app` / `foreground-boost` 提权至 `20480`，但从未接管 `background` 与 `system-background`（恒为 `1024`）；因此本版**绝不触碰** `top-app`、`foreground-boost`、`foreground`（保留三星原厂 20480 动态提权及 `/foreground` 内桌面/音频/蓝牙/Watch6/GKD/Clash 的 `1024`），仅温和下调 `background=256`、`system-background=512`，令 `/foreground` 对 `/background` 达 **4:1**、`/top-app` 提权期达 **80:1**；② **零轮询零耗电、不碰 `uclamp`**；③ **100% 可逆**——首次备份原厂值至 `run/cpuctl_shares.orig`，`memtonic.sh stop` 与卸载自动全量还原 `1024`，WebUI 与 `action.sh` 同步展示权重状态。
 
