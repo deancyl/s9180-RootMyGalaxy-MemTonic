@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.9（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.10（SM-S9180 内存与异常主守护）
 #
-# v2.0.9 UFS 闪存护航 (RAM Plus 回写限流) + 撤回 wmark=60 实验 + 修复 top_pct 溢出：
-# 1. 新增只读 thermal_sentinel 过热护航（电池>=42.0°C 或 SIOP 限流时定位高耗进程并通知）；息屏压实高温(>=41.0°C/SIOP)自动避让；
-# 2. 实验性将 vm.watermark_scale_factor 温和提升至 60（不动 swappiness/page-cluster），WebUI 一键可逆，stop/卸载自动还原原厂 37；
-# 3. Dropbox signal 35 非致命 HAL 堆栈转储分流为 warn=hal_dump，不误计入严重崩溃；维持零 drop_caches、零杀进程、零系统分区改动红线。
+# v2.0.10 方案 B1：zram_wbl 0-fork 稳态快路径 + 软重启即刻复检 + 搭车现有 60s/300s 主循环（0 新增唤醒）：
+# 1. 保留 12GB 纯内存 zram 压缩池，仅限流 RAM Plus 闪存回写；软重启后 ~15s 内与跨日重填时自动重锁，消除 40 分钟空窗；
+# 2. 维持原厂 vm.watermark_scale_factor=37 / swappiness=145 / page-cluster=0，正式下线水线实验；
+# 3. 只读温控过热护航 + Dropbox signal 35 非致命 HAL 堆栈分流；维持零 drop_caches、零杀进程、零系统分区改动红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -607,6 +607,8 @@ while true; do
     if [ -n "$_new_sspid" ]; then
       last_sspid=$_new_sspid
     fi
+    # v2.0.10: 软重启后系统会立即重填 RAM Plus 日配额，此处抢先重锁（压窄空窗至 ~15s）
+    zram_wbl_apply
     if [ -s "$RUN/a11y.bak" ]; then
       _saved_a11y=$(cat "$RUN/a11y.bak" 2>/dev/null)
       _cur_a11y=$(settings get secure enabled_accessibility_services 2>/dev/null)
@@ -665,6 +667,9 @@ while true; do
 
   # c. 0-fork 只读温控巡检（>=42.0°C 或 SIOP 限流时定位最高 CPU 负载进程并通知）
   thermal_sentinel "$now_s"
+
+  # d. v2.0.10: 0-fork UFS 闪存护航搭车复检（稳态仅内置 read 1 个 sysfs 整数，0 新增唤醒防跨日重填）
+  zram_wbl_apply
 
   # ---------------------------------------------------------
   # 2. 每 3 分钟（仅亮屏且非 CAMERA_ACTIVE_FLAG 时）：极端 CPU+IO 熔断器

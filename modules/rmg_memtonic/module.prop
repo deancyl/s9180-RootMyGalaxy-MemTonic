@@ -1,6 +1,6 @@
 id=rmg_memtonic
 name=RMG MemTonic 内存与异常守护
-version=v2.0.9
-versionCode=79
+version=v2.0.10
+versionCode=80
 author=deanc
-description=RMG MemTonic 内存守护 (v2.0.9)｜UFS闪存护航(RAM Plus回写限流)+温控过热护航+CFS权重梯度+cnss_diag静音+PerfHAL秒修｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数
+description=RMG MemTonic 内存守护 (v2.0.10)｜UFS闪存护航(0-fork防重填)+温控过热护航+CFS权重梯度+cnss_diag静音+PerfHAL秒修｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数

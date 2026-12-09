@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# fluency_shield.sh —— RMG MemTonic v2.0.9 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
+# fluency_shield.sh —— RMG MemTonic v2.0.10 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
 #
 # v2.0.5 精准纠偏：
 # 1. 保持息屏自动收尾 camera_guard_off（P0）与息屏 5 秒内 PerfHAL 无感秒修（冷却收敛至 2h）；

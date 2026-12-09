@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.9 (vc79) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.10 (vc80) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.10 (vc80)（2026-12-09）**：基于 `v2.0.9` 16.56 小时真机实测（`kswapd0` 速率 -52.8%、温控告警清零、RAM Plus 写降 93%+）上线 **方案 B1：UFS 闪存护航 0-fork 快路径 + 软重启即刻重锁 + 现有主循环零唤醒防重填**。① 优化 `zram_wbl_apply()` 稳态快路径为纯 Shell 内置 `read`（命中 `0` 即返回，0 fork / 0 磁盘 I/O / 0 额外耗电）；② 软重启恢复后 ~15 秒内抢先重锁，并搭车挂入现有亮屏 60s / 息屏 300s 主循环（0 新增唤醒），彻底封堵原每小时复检的 40 分钟空窗期，且不修改 sysfs 权限、零 `EACCES` 报错风险。
 
 - **v2.0.9 (vc79)（2026-12-08）**：基于 `v2.0.8` 53.5 小时真机对照审计与 UFS 闪存磨损深挖的精准迭代：**上线 UFS 闪存护航（RAM Plus 回写限流）+ 正式撤回 `wmark=60` 实验回归原厂 `37` + 修复温控 `top_pct` 溢出 Bug**。① **UFS 闪存护航（`zram_wbl`）**——实机证实三星 8GB RAM Plus 在 11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 写回并反复激活 UFS WriteBooster（`wb_life_time_est=0x05`）；本版默认将 `/sys/block/zram0/writeback_limit` 置 `0` 并每小时防跨日重填，实测 25 秒零回写、零报错、零 WriteBooster 激活，**12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作**；支持 WebUI 一键恢复原厂配额（`run/zram_wbl.keep`），`stop`/卸载自动复原；② **撤回 `vm.watermark_scale_factor=60` 实验**——53.5 小时实测 `kswapd0` 平均 CPU 消耗 +17.2%（`155.2 → 181.9 s/h`），本版彻底下线该实验并在启动时自动将旧版升级机还原至原厂 `37`；③ **修复 `thermal_top_culprit()` `top_pct` 溢出 Bug**——改用每行 `FILENAME` 精确解析 + 贪婪正则剥离 comm + `t1>0` 与 8 核单秒物理上限（`<=850` ticks）校验，根治并发进程退出导致的数百万 ticks 假溢出。
 

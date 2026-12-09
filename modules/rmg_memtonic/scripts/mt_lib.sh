@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.9)
-MT_VERSION="v2.0.9"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.10)
+MT_VERSION="v2.0.10"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -870,12 +870,14 @@ zram_wbl_supported() {
   [ "$_zw_en" = "1" ]
 }
 
+# v2.0.10: 稳态快路径全 0-fork（仅内置 read 读 1 个 sysfs 整数，命中 0 即刻返回，
+# 供主循环每轮 60s/300s 搭车与软重启恢复即刻复检，0 新增唤醒、0 额外耗电）
 zram_wbl_apply() {
   [ -f "$ZRAM_WBL_KEEP_FLAG" ] && return 0
+  [ -r "$ZRAM_WBL_NODE" ] && [ -w "$ZRAM_WBL_NODE" ] || return 0
+  _zw_cur=""; IFS= read -r _zw_cur < "$ZRAM_WBL_NODE" 2>/dev/null
+  case "$_zw_cur" in ''|*[!0-9]*|0) return 0;; esac
   zram_wbl_supported || return 0
-  _zw_cur=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)
-  case "$_zw_cur" in ''|*[!0-9]*) return 0;; esac
-  [ "$_zw_cur" -gt 0 ] || return 0
   _zw_had_orig=0
   [ -s "$ZRAM_WBL_ORIG" ] && _zw_had_orig=1
   echo "$_zw_cur" > "$ZRAM_WBL_ORIG" 2>/dev/null

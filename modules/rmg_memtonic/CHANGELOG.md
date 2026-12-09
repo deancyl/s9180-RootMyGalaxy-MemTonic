@@ -1,3 +1,14 @@
+## [v2.0.10] - 2026-12-09 (versionCode=80, vc80)
+
+### 方案 B1：UFS 闪存护航 0-fork 稳态快路径 + 软重启即刻重锁 + 主循环零唤醒防跨日重填
+- **背景（`v2.0.9` 16.56 小时实机复检）**：`v2.0.9` 已将 `kswapd0` 速率压降 52.8%（`181.9 → 85.9 s/h`）、温控告警归零、RAM Plus 闪存写入狂降 93%+，但实测在手动软重启后系统重填了 `writeback_limit=31798976`，因原先仅在每小时 `health_snap` 复检，40 分钟空窗期内仍漏写 `0.916 GiB`；
+- **严格 0-fork 稳态快路径（`mt_lib.sh`）**：优化 `zram_wbl_apply()` 优先使用 Shell 内置 `IFS= read -r` 直读 `/sys/block/zram0/writeback_limit`，稳态命中 `0` 时零 `fork`、零磁盘 I/O、耗时 `<0.1 ms` 即刻返回，仅在检测到系统重填（`>0`）时才校验并重新钳位记录 `act=zram_wbl_reclamp`；
+- **封堵 40 分钟空窗且零额外耗电（`memtonic.sh`）**：
+  - 在 `soft_reboot` 恢复块（`sleep 15` 后、`storm_window` 之前）立即调用 `zram_wbl_apply`，将软重启配额重填空窗由 ~40 分钟压缩至 ~15 秒内；
+  - 搭车挂入现有主循环第 1 节（亮屏 60s / 息屏 300s 轻节拍），零新增 CPU 唤醒、不改 `/sys` 权限（规避 `EACCES` 日志刷屏风险），彻底收敛跨日/软重启漏写。
+
+---
+
 ## [v2.0.9] - 2026-12-08 (versionCode=79, vc79)
 
 ### UFS 闪存护航（RAM Plus 回写限流）+ 撤回 `wmark=60` 实验 + 修复 `top_pct` 溢出
