@@ -1,4 +1,4 @@
-name: ksu-331-dm3q
+name: ksu-332-dm3q
 
 on:
   workflow_dispatch:
@@ -14,16 +14,16 @@ jobs:
       - name: Checkout this repo (patch file)
         uses: actions/checkout@v4
 
-      - name: Checkout KernelSU v3.3.1 (full history -> derive version)
+      - name: Checkout KernelSU v3.3.2 (full history -> derive version)
         run: |
-          git clone --branch v3.3.1 https://github.com/tiann/KernelSU ksu
+          git clone --branch v3.3.2 https://github.com/tiann/KernelSU ksu
           COUNT=$(git -C ksu rev-list --count HEAD)
           echo "git rev count = $COUNT -> KSU_VERSION = $((30000 + COUNT))"
           echo "KSU_VERSION=$((30000 + COUNT))" >> "$GITHUB_ENV"
 
       - name: Apply Samsung KDP/RKP/DEFEX patch
         run: |
-          git -C ksu apply "$GITHUB_WORKSPACE/patch/KernelSU-v3.3.1-samsung-kdp-rkp-defex.patch"
+          git -C ksu apply "$GITHUB_WORKSPACE/patch/KernelSU-v3.3.2-samsung-kdp-rkp-defex.patch"
           echo "patch applied"
 
       - name: Build module in DDK container
@@ -53,13 +53,13 @@ jobs:
       - name: Collect module artifact
         run: |
           mkdir -p out
-          cp ksu/kernel/kernelsu.ko out/android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-331.ko
+          cp ksu/kernel/kernelsu.ko out/android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-332.ko
           md5sum out/* | tee out/CHECKSUMS.txt
           cat out/CHECKSUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kernelsu-331-dm3q-ko
+          name: kernelsu-332-dm3q-ko
           path: out/
 
   ksud:
@@ -69,17 +69,17 @@ jobs:
       - name: Checkout this repo (patch file)
         uses: actions/checkout@v4
 
-      - name: Checkout KernelSU v3.3.1 (patched ksud source)
+      - name: Checkout KernelSU v3.3.2 (patched ksud source)
         uses: actions/checkout@v4
         with:
           repository: tiann/KernelSU
-          ref: v3.3.1
+          ref: v3.3.2
           path: ksu
           fetch-depth: 0
 
       - name: Apply Samsung patch
         run: |
-          git -C ksu apply "$GITHUB_WORKSPACE/patch/KernelSU-v3.3.1-samsung-kdp-rkp-defex.patch"
+          git -C ksu apply "$GITHUB_WORKSPACE/patch/KernelSU-v3.3.2-samsung-kdp-rkp-defex.patch"
           echo "patch applied"
 
       - name: Rewrite dead Kernel-SU org git deps to ReSukiSU mirrors
@@ -98,13 +98,13 @@ jobs:
       - name: Download module artifact
         uses: actions/download-artifact@v4
         with:
-          name: kernelsu-331-dm3q-ko
+          name: kernelsu-332-dm3q-ko
           path: out
 
       - name: Place module as rust_embed late-load asset
         run: |
           mkdir -p ksu/userspace/ksud/bin/aarch64
-          cp out/android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-331.ko \
+          cp out/android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-332.ko \
              ksu/userspace/ksud/bin/aarch64/android13-5.15_kernelsu.ko
           ls -l ksu/userspace/ksud/bin/aarch64/
 
@@ -145,11 +145,11 @@ jobs:
           BIN=$(find ksu -type f -path "*release/ksud" -not -path "*/deps/*" | head -1)
           echo "binary: $BIN"
           test -n "$BIN"
-          cp "$BIN" final/ksud-dm3q-S9180ZHS8FZG1-331-kdp
+          cp "$BIN" final/ksud-dm3q-S9180ZHS8FZG1-332-kdp
           md5sum final/* | tee final/CHECKSUMS.txt
           cat final/CHECKSUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ksud-331-dm3q
+          name: ksud-332-dm3q
           path: final/
