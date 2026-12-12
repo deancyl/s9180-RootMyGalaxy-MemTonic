@@ -1,0 +1,6 @@
+id=rmg_netguard
+name=RMG NetGuard (Zero-Shell Kernel DNS Guard)
+version=v3.2.3
+versionCode=41
+author=Deancyl
+description=RMG NetGuard v3.2.3：0 常驻 Shell 进程，Linux 内核 -o tun+ 双轨分流 + ip rule 17500->24500 nop 私有锚点（IPv4/IPv6 Wi-Fi/纯5G永不失效）+ 双 inotifyd 联动 AGH 与 Clash 订阅/覆写；通用于临时与完整 Root。

@@ -1,0 +1,11 @@
+#!/system/bin/sh
+# RMG NetGuard - KernelSU 原生热安装钩子
+MODDIR="${0%/*}"
+[ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_netguard"
+RUN="$MODDIR/run"
+
+if [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ] && [ -f "$MODDIR/service.sh" ]; then
+  exec sh "$MODDIR/service.sh" >/dev/null 2>&1
+fi
+
+exit 0
