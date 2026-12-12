@@ -1,7 +1,7 @@
 # RootMyGalaxy & MemTonic (Samsung Galaxy S23 Ultra Special Edition)
 
 > 🚀 **专为三星 Galaxy S23 Ultra（SM-S9180）打造的免熔断（Zero-Knox）临时 Root 引擎与 MemTonic 深度调优守护生态**  
-> 基于上游 [BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy) 的 v0.2.36，针对港版/国行 `S9180ZHS8FZG1`（骁龙 8 Gen 2 for Galaxy）固件深度移植，内嵌 **KernelSU v3.3.1 (32680)** 晚期加载（late-load）引擎与 **MemTonic v2.0.1** 实时性能与内存守护体系。
+> 基于上游 [BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy) 的 v0.2.36，针对港版/国行 `S9180ZHS8FZG1`（骁龙 8 Gen 2 for Galaxy）固件深度移植，内嵌 **KernelSU v3.3.2 (32767)** 晚期加载（late-load）引擎与 **MemTonic** 实时性能与内存守护体系。
 
 > ⚠️ **【核心安全边界：内存态临时 Root】**  
 > 本项目所有机制均为**纯内存态运行**：**绝不刷写任何系统只读分区**（`/system`、`/vendor`、`/product`）、**绝不解锁 Bootloader**、**绝对不触发 Knox 物理熔断（0x0 状态恒久保持）**！日常重启后系统瞬间恢复 100% 官方原厂纯净状态，无任何持久化残留与保修风险。
@@ -12,7 +12,7 @@
 
 | 分级 | 设备型号 / 平台 | 固件 / SPL 基线 | 状态与支持承诺 |
 |---|---|---|---|
-| **Tier 1<br>（官方首发 / 深度实测）** | **Samsung Galaxy S23 Ultra**<br>(`SM-S9180`, 港版 / 国行同硬件) | **S9180ZHS8FZG1**<br>(One UI 8.5 / Android 16)<br>SPL: **2026-07-05** 及更早 | **100% 官方验证与深度支持**。<br>全链路经过 ADB 真机压测、KernelSU Manager v3.3.1 兼容、大核调度亲和性与 WebUI 闭环验收。 |
+| **Tier 1<br>（官方首发 / 深度实测）** | **Samsung Galaxy S23 Ultra**<br>(`SM-S9180`, 港版 / 国行同硬件) | **S9180ZHS8FZG1**<br>(One UI 8.5 / Android 16)<br>SPL: **2026-07-05** 及更早 | **100% 官方验证与深度支持**。<br>全链路经过 ADB 真机压测、KernelSU Manager v3.3.2 (32767) 兼容、大核调度亲和性与 WebUI 闭环验收。 |
 | **Tier 2<br>（社区实验 / 极客探索）** | **其他三星高通骁龙机型**<br>(如 S23/S23+、S24 系列、Z Fold/Flip 系列等) | 骁龙 8 Gen 2 / 8 Gen 3 平台<br>且 SPL ≤ 2026-07-05 | **理论相通，但不做任何可用性与稳定性保证**。<br>CVE-2026-43499 内核利用与 ksud late-load 机制在架构上通用，极客用户可自行尝试，但因 OEM 分区基址、内存映射及调度拓扑差异，**官方不提供测试与效果承诺，请自担风险**。 |
 | **Tier 3<br>（明确不支持 / 严禁尝试）** | **Exynos 猎户座芯片机型**<br>非三星厂商设备<br>**2026-08 及以后安全补丁固件** | 任意固件 | **完全不支持**。<br>2026-08 及以后的补丁已封堵 CVE-2026-43499；猎户座芯片内核结构与补丁逻辑完全不同，强行运行必将失败。 |
 
@@ -26,7 +26,7 @@
 
 MemTonic 是专门配套本临时 Root 环境运行的高性能 KernelSU 模块：开机/软重启后自动拉起，对前台渲染、相机硬件调度、系统核心堆异常、无障碍自愈进行静默守护，Root 失效后自动停止。
 
-> 💡 **安装提示**：模块需运行在临时 Root 会话中。每个 Release 均附带前置推荐 APK（`rootmygalaxy-0.2.36-ksu331.apk`）。请先安装并打开 APK 激活临时 Root，再于 KernelSU 管理器中刷入模块 ZIP。
+> 💡 **安装提示**：模块需运行在临时 Root 会话中。请先安装并打开前置推荐 APK（[`rootmygalaxy-0.2.36-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332)）激活临时 Root，再于 KernelSU 管理器中刷入模块 ZIP。
 
 | MemTonic 版本 | 状态 | 核心亮点与适用人群 | 推荐度 |
 |---|---|---|:---:|
@@ -41,7 +41,8 @@ MemTonic 是专门配套本临时 Root 环境运行的高性能 KernelSU 模块�
 
 | Release | 说明 | 内嵌 KernelSU 版本 | 适用人群 |
 |---|---|---|---|
-| [`v0.2.36-ksu331`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu331) | **增强变体（官方推荐）** | 内嵌 **KernelSU v3.3.1 (32680)** | 配套最新 KernelSU Manager v3.3.1 使用（强烈推荐） |
+| [`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) | **增强变体（最新推荐）** | 内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** | 配套最新 KernelSU Manager v3.3.2 使用，支持原生模块热安装与 late-load 优化（强烈推荐） |
+| [`v0.2.36-ksu331`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu331) | 历史增强变体 | 内嵌 KernelSU v3.3.1 (32680) | 配套 KernelSU Manager v3.3.1 使用 |
 | [`v0.2.36-ksu330`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu330) | 增强变体 | 内嵌 KernelSU v3.3.0 (32601) | 需要上一代 KSU 驱动环境者 |
 | [`v0.2.36-fzg1`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-fzg1) | 原版基线 | 内嵌 KernelSU v3.2.5 | 仅供基线对比 |
 
@@ -84,8 +85,8 @@ rmg_memtonic/
 ## 📲 使用与升级指南
 
 ### 首次安装与激活
-1. 在 Releases 中下载 `rootmygalaxy-0.2.36-ksu331.apk` 并安装至手机；
-2. 安装官方配套的 [KernelSU Manager v3.3.1](https://github.com/ReSukiSU/KernelSU/releases)；
+1. 在 Releases 中下载 `rootmygalaxy-0.2.36-ksu332.apk` 并安装至手机；
+2. 安装官方配套的 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
 3. 打开 RootMyGalaxy App，点击一键触发临时 Root；
 4. 打开 KernelSU Manager 确认显示为「工作中（越狱模式）」；
 5. 在 KernelSU 管理器中切至「模块」Tab，点击「安装模块」，选择下载的 `MemTonic-v2.0.1.zip`；
@@ -105,7 +106,14 @@ SHA256 : 6d01fc0034ea52bbc972b6e8c0938b1f0e8b8ecde6f2dedc7f393a1e650e67da
 大小   : 246,805 字节
 ```
 
-### rootmygalaxy-0.2.36-ksu331.apk（官方前置推荐 APK）
+### rootmygalaxy-0.2.36-ksu332.apk（最新前置推荐 APK）
+```text
+MD5    : 5d1b6c704de9e87cec68a5ba3e790665
+SHA256 : d8db856b178537c8763435cb1661f290b150da0dc0d0bc228240fedf16c8da4b
+大小   : 68,342,066 字节
+```
+
+### rootmygalaxy-0.2.36-ksu331.apk（上一代前置 APK）
 ```text
 MD5    : b2ce7bcff966febe7e8965e25c243b0a
 SHA256 : b0bd6b5c2ac754efd04cd60e1d83bce438d57b313ebc78dbf7df00bd6e1fa167
