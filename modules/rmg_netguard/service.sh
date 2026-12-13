@@ -1,4 +1,9 @@
 #!/system/bin/sh
+unset ASH_STANDALONE
+if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
+  export _RMG_MKSH=1
+  exec /system/bin/sh "$0" "$@"
+fi
 case ":$PATH:" in
   *:/data/adb/ksu/bin:*) ;;
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
@@ -40,20 +45,27 @@ pkill -f "on_clash.sh" 2>/dev/null
 for pat in "rmg_netguard/scripts/guard.sh" "rmg_netguard/scripts/netguard.sh"; do
   pkill -f "$pat" 2>/dev/null
 done
+_w=0
+while [ "$_w" -lt 15 ]; do
+  pgrep -f "rmg_netguard/scripts/netguard.sh" >/dev/null 2>&1 || break
+  sleep 0.1 2>/dev/null || sleep 1
+  _w=$(( _w + 1 ))
+done
+pkill -9 -f "rmg_netguard/scripts/netguard.sh" 2>/dev/null
 
 # 零延迟第一时间先锁死 24500 nop + 17500 goto 24500 策略路由并统一拉起双 inotifyd 监听器（抢在 AGH 启动联网前防止错绑 tun0）
-sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+/system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
 
 # 异步在 +2s / +10s 补齐规则（覆盖 AGH 冷启动建链窗口；10s 后自动退出，0 常驻 Shell）
 (
   if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
     sleep 2
-    sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 8
-    sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
   else
     sleep 15
-    sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
   fi
 ) </dev/null >/dev/null 2>&1 &
 exit 0

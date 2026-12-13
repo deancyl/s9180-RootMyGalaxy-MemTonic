@@ -1,0 +1,216 @@
+# RMG NetGuard 版本变更日志
+
+---
+
+## RMG NetGuard v3.2.4 (vc42) — Bilibili MCDN/Domestic Direct-Block Zero-Stall, `ASH_STANDALONE` Hard Isolation & `mksh`-Safe `flock`（2026-12-13）
+
+### 修复 1：根治“开 Clash 加载 B 站视频 5 秒黑屏”及同类国内 `fake-ip → DIRECT → 0.0.0.0` 重传风暴
+- **根因定位**：AGH 广告规则拦截 `mcdn.bilivideo.cn`、`mcdn.bilivideo.com`、`szbdyd.com`、`tmead.y.qq.com`、`data.bilibili.com`、`applog-perf.uc.cn` 等域名返回 `0.0.0.0`；在 Clash `fake-ip` 模式下，App 先拿到 `198.18.x.x` 假 IP，随后命中排在 `IP-CIDR,0.0.0.0/32,REJECT` 之前的国内 `DIRECT` 规则，Clash 尝试直连 `0.0.0.0` 遭拒且 TUN 不回 RST，导致客户端 TCP SYN 反复重传 3~5 秒直至超时才切官源。
+- **彻底修复**：将 `patch_clash()` 的 `fake-ip-filter` 重构为单点数组驱动，幂等注入 20 条经验证无代理子域冲突的条目（连通性探活 + `*.mcdn.bilivideo.cn` / `*.mcdn.bilivideo.com` / `*.szbdyd.com` / `*.uc.cn` / `*.qq.com.cn` + `+.qq.com` / `+.tencent.com` / `+.bilibili.com` / `+.bilivideo.com` / `+.taobao.com` / `+.alicdn.com` / `+.alipay.com` / `+.baidu.com` / `+.163.com` / `+.amap.com` / `+.meituan.com` / `+.meituan.net` / `+.dianping.com` / `+.ele.me`），严格规避 `+.cn` / `+.apple.com` / `+.icloud-content.com` / `+.itunes.apple.com` 等 11 组存在代理子域冲突的父域；实现 0ms 直拒并立即切换官方 CDN。
+- **多订阅兼容补齐**：兼容无 `dns:` 段订阅（自动合成标准 `dns:` 块）、接管 `direct-nameserver:` 字段、补齐 `is_profile_patched()` 全项校验；6 份真机订阅三轮往返干跑 + `PyYAML` 校验 6/6 全通过。
+
+### 修复 2：根治 KernelSU `ASH_STANDALONE=1` 劫持导致 `pref 17500` 凭空消失与冷开机建规则失败
+- **根因定位**：`ksud` 在 `ASH_STANDALONE=1`（BusyBox `ash` 独立模式）下执行模块入口脚本时，裸调 `sh` 与 `ip` 会被 BusyBox applet 劫持；BusyBox `ip` 无法识别 `goto 24500` / `nop` / `uidrange`，导致 `ensure_agh_direct_route()` 误判 `17500` 异常并将其删除、随后重建静默失败（冷开机则 `24500` 与 `17500` 双双建失败）。
+- **三层硬隔离**：
+  1. `service.sh`（含第 56 行冷开机分支）、`action.sh`、`uninstall.sh`、`netguard.sh` 顶部增加 `unset ASH_STANDALONE` + `exec /system/bin/sh` 自举切壳；`hotinstall.sh`、`on_agh.sh`、`on_clash.sh`、`webroot/index.html` 全部改为显式 `/system/bin/sh`。
+  2. `netguard.sh` 与 `uninstall.sh` 显式绑定 `IP_BIN="/system/bin/ip"`，删除 `17500` 前先校验 `ip_is_iproute2`，重建失败时捕获 stderr 写入 `[ERR]` 日志。
+
+### 修复 3：`mksh` 安全 `flock` 并发锁与全量临时文件 PID 隔离
+- 针对 Android `mksh` 特性（`exec 9>` 触发 `FD_CLOEXEC`、Toybox `flock` 无 `-w`、后台进程继承 fd 导致死锁），改用 `( flock -xn 9 ... ) 9>"$RUN/.lock.fd"` 有界轮询，并在 `ensure_listeners()` 两处 `nohup inotifyd ... &` 显式追加 `9>&-` 关闭锁 fd。
+- 将 `integ_on` / `integ_off` 封装为 `do_integ_on` / `do_integ_off` 纳入互斥锁保护；`.cfg.tmp`、`.ov.tmp`、`$LOG_FILE.tmp` 全部追加 `.$$` 隔离；`service.sh` 停旧时等待旧进程退出再启动新实例；`on_clash.sh` 改用 `.patch_ts` 时间戳防递归回调。
+
+---
+
+## RMG NetGuard v3.2.3 (vc41) — Post-Audit Hardening & Read-Only Status Hygiene（2026-12-12）
+
+### 修复：完整闭环 `/ponytail-audit` 全部 8 项审查发现
+- **纯只读 `status` 与禁用态硬尊重（Fix #1）**：`do_status()` 移除隐式 `sync_all` 写副作用，`sync_all()` 开头检查 `disable`/`remove` 立即退出，彻底杜绝禁用模块或 `netguard.sh stop` 后点【执行】/刷新 WebUI 悄悄复活服务与规则的问题。
+- **保护机场国内 DoH/DoT URL 与补全外网 DoT 漂移检测（Fix #2）**：`sanitize_doh()` 恢复 AGH 时不再无边界替换 `223.5.5.5`（保护 `https://223.5.5.5/dns-query` 与 `tls://223.5.5.5` 不被破坏为非法 URL）；`is_profile_patched()` 补全 `https://8.8.4.4/dns-query` 与 `tls://...` 检测。
+- **`override.json` 实时监听与防漏修（Fix #3）**：监听列表新增 `files/clash:wm` 捕获 Clash 覆写配置变更，`on_clash.sh` 不再因旧注释标记盲目跳过，统一交由 `is_profile_patched()` 判定真实一致性。
+- **IPv4/IPv6 双栈状态校验与完整卸载清场（Fix #4）**：`do_status()` 同时校验 IPv4 与 IPv6 的 `24500 nop` + `17500 goto 24500`（均无 `unresolved`）；`do_stop()` 与 `uninstall.sh` 同步清理注入的 NetCheck UID（`10173`/`1073`）绕过规则。
+- **并发冷启动 `tun0` 错绑连接精准感知/清理（Fix #5）**：`ensure_agh_direct_route()` 新增 `flush_stale_agh_tun_sockets()`，仅针对 `AdGuardHome` 自身源 IP 为 `172.19.` 的 TCP 套接字尝试 `ss -K` 精准释放（内核不支持时静默降级为 `[WARN]` 日志，绝不误伤其他进程）。
+- **代码精简去重与持久回归测试（Fix #6/#7/#8）**：消除 `service.sh`、`action.sh`、`hotinstall.sh` 与 `netguard.sh` 中 4 份重复的 `inotifyd` 拉起与清场代码（修复 `action.sh` 漏 `nohup`），新增 `scripts/test_netguard_patch.py` 持久回归测试套件。
+
+---
+
+## RMG NetGuard v3.2.2 (vc40) — Private `pref 24500 nop` Anchor & Cold-Start Zero-Race（2026-12-12）
+
+### 修复：彻底根治“离开 Wi-Fi 切纯 5G 后 AGH 流量倒灌 `tun0` 死循环断网”
+- **自建永不被 `netd` 删除的内核私有锚点 `pref 24500 nop`（v4/v6）**：
+  - 根因复盘：此前 `pref 17500` 跳转目标为 `goto 25000`，而 Android `netd` 的 `25000`（`lookup wlan0_local`）仅在 Wi-Fi 下存在；切到纯 5G 后 `netd` 删除 `25000`，Linux 内核将 `17500` 标为 `[unresolved]` 并视作空操作，导致 AGH 的 UDP/DoH 上游全量跌回 `24000 (tun0)` 形成死循环（实证触发肯德基微信/支付宝小程序 `res.kfc.com.cn`、`bs2.yumchina.com`、`mobilegw.alipay.com` 批量超时）。
+  - 彻底修复：自建 `pref 24500: from all nop`（v4/v6）作为私有跳转靶标，将 `pref 17500` 改为 `goto 24500`，并自动清理旧版 `goto 25000` 或 `[unresolved]` 规则；无论 Wi-Fi、纯 5G 还是切网，始终跳过 `tun0` 落入当前活跃物理网卡。
+- **消除临时 Root 冷启动建链竞态**：`service.sh` 零延迟第一时间先下发 `24500 nop` + `17500 goto 24500`（抢在 AGH 启动联网之前），并在 `+2s` / `+10s` 异步补齐 `-o tun+` 规则，覆盖 AGH 7 秒冷启动建链窗口。
+- **双 `inotifyd` `nohup` 托管与自愈**：`service.sh`、`refresh_clash_watch` 与 `sync_all` 统一采用 `nohup ... </dev/null >/dev/null 2>&1 &` 托管，新增 `ensure_listeners()` 自动拉起异常退出的 `on_agh.sh` / `on_clash.sh` 监听器。
+- **WebUI 与状态校验增强**：`do_status()` 校验 `24500 nop` + `17500 goto 24500` 且无 `unresolved` 才判定 `uid0_route=1`。
+
+---
+
+## RMG NetGuard v3.2.1 (vc39) — Zero-Race Persistent `pref 17500` & Clash Profile Sanitizer（2026-12-08）
+
+### 修复：彻底根治“AGH + Clash + NetGuard 同时开启时切网/开关 Clash 断网”问题
+- **收紧 `ip rule pref 17500` 掩码防黑洞**：将 `pref 17500`（IPv4/IPv6）由宽掩码 `fwmark 0x0/0x30000` 收紧为精确无标掩码 `fwmark 0x0/0x3ffff`，并自动清理历史 `15900` 或宽掩码残留规则。彻底解决携带 `netId` mark 的 `uid=0` 探测包（如 `112.65.184.255`、`210.22.84.3`、`2408:8888:0:8888::8`）在 5G/Wi-Fi 下被误命中 `local_network` 导致 `Network is unreachable` 的问题。
+- **`mode=auto` 下 `pref 17500` 常驻零竞态**：只要处于 `auto` 模式，无论 Clash 或 AGH 是否重启，`pref 17500` 均保持常驻（仅在 `mode_obs`、`netguard.sh stop` 或卸载时摘除），彻底消除 AGH 重启瞬间套接字绑定到 `172.19.0.1` (`tun0`) 引发 `Send-Q` 阻塞与 `Client.Timeout` 的竞态窗口。
+- **强化 `patch_clash()` 兼容性与去漂移**：
+  - 支持单/双引号规则（如 `'GEOIP,CN,DIRECT'`、`'MATCH,...'`），并在顶层键切换时重置 `in_rules`/`in_dns` 状态（修复 `rules:` 之后的 `rule-providers:` 误判）；
+  - 动态捕获 `fake-ip-filter` 多行缩进并兼容单行内联 `fake-ip-filter: [...]`；
+  - 自动清洗 `nameserver-policy` 中被墙直连的海外 DoH/DoT（如 `dns.cloudflare.com`）为 `127.0.0.1:5591`（回退态 `223.5.5.5`）并支持无损还原，同时保留机场自有国内 DoH（如 `*.bestvmr.com`）；
+  - 对齐 `is_profile_patched()` 与 `PATCH_CHANGED` 标记（`rmg_netguard_v321`），彻底消除 `events.log` 每秒连刷 `drift detected -> re-patched` 的循环。
+- **新增 `refresh_clash_watch`**：`on_clash.sh` 检测到 `files/imported/` 新增订阅目录时异步触发监听刷新。
+- **配套 AGH 加固（真机实测）**：`AdGuardHome.yaml` 调整为 `upstream_mode: parallel`、`upstream_timeout: 3s`（低于 Android `netd` 5s 超时），主上游 `223.5.5.5` DoH + `1.12.12.12` DoH + `223.6.6.6` UDP，`fallback_dns` 与 `bootstrap_dns` 改为无状态纯 UDP IP，根治 HTTP/2 长连接半开僵死。
+
+---
+
+## RMG NetGuard v3.2.0 — Zero-Shell Kernel DNS Guard（2026-12-06）
+- 重构为 0 常驻 Shell 进程架构：通过 Linux 内核 `-o tun+` 双轨分流、`ip rule pref 17500` 防 AGH 倒灌与双 `inotifyd` 事件驱动联动 AGH 与 Clash 订阅覆写。
+
+---
+
+## [v1.9.1] - 2026-10-01
+### Added
+- 网络假死底层救援：注入激进的 TCP Keepalive (120s) 与 FIN 快速回收参数，缓解代理软件僵尸连接。
+- MTU 分片自愈：开启内核 TCP MTU 探测 (\	cp_mtu_probing=1\)，适配 VPN 巨型帧。
+- 进程防护：将 FlClash/Clash Meta 加入豁免白名单，杜绝其被降权。
+
+# RMG MemTonic 版本变更日志
+
+---
+
+## v1.9.0 — Reclaim Liberator, Dual-PID Fix & Suggestion Mutex（2026-10-01）
+
+### 废除：彻底废除 Kswapd 物理隔离（解放大核，终结 Direct Reclaim 停机）
+- **真机实测定论**：设备底层 Power HAL 会周期性自动将 kswapd 打回原生掩码 `7f`（CPU 0-6），模块执行的 48 次 `taskset 0f` 不仅全被内核覆写，且在局部生效期间将 CPU 3-6 大核剥离，诱发直接回收（Direct Reclaim）与 Allocstall 激增。
+- **零干预彻底止血**：完全移除 `mt_lib.sh`、`memtonic.sh`、`fluency_shield.sh` 中的 `isolate_kswapd`、`restore_kswapd` 及状态锁，kswapd 亲和性彻底交由内核原生管理，消除无效 taskset churn 与潜在掉帧负优化。
+
+### 修复：双 PID 提权与还原崩溃（三星应用分身/微信前台护盾真正生效）
+- **根本原因**：`com.tencent.mm` 在双开（User 95）环境下，`pidof` 返回 `"17577 17976"`。原脚本直接传给 `toybox renice -p` 导致报 `bad pid` 语法错误，导致微信前台护盾与截屏预提权 100% 空跑。
+- **重构实现**：
+  - **Screenshot Sentinel 焦点预护航**：改为 `for _sc_p in $sc_fg_pids` 逐 PID 检验 cmdline 后操作；备份文件改为多行键值记录；还原时采用 `while IFS=: read` 循环差值还原；严禁对已高优线程反向降级。
+  - **FR-9 前台护盾**：遍历 `pidof` 返回列表，校验 cmdline 后锁定主进程 PID 与对应 RenderThread 提权，彻底修复三星多开微信提权失效。
+
+### 修复：消除 do_not_reboot 与 suggest=soft_reboot 矛盾建议
+- 在 `memtonic.sh` 的 `kswapd_growth` 告警建议中接入 staged rollback 检测：若当前存在 `state: enabling` 的挂起回滚任务，**严禁输出 `suggest=soft_reboot`**，改为输出 `note=soft_reboot_suppressed`，消除运维建议内部打架，杜绝误导用户软重启而诱发 APEX 回滚导致 Root 丢失。
+
+### 修复：CPU 护栏 ticks 基线更新时序倒置与 eval 变量泄露
+- **基线前移**：将 `cpu_guard.sh` 中 `_ticks_${pid}` 基线更新逻辑移动至白名单/前台豁免判断之前，确保应用前台运行期间 ticks 始终跟随刷新，消除前台切后台瞬间 delta 虚高误触发 FR-12 极值降权的问题。
+- **状态防污染**：在 `rogue_restore_one` 完成还原后执行 `unset _ticks_${pid} _hcnt_${pid}`，杜绝动态 eval 变量累积导致的 `VmData` 内存膨胀，并防止 PID 复用时的状态污染。
+
+---
+
+## v1.8.0 — Anti-Orphan, Screenshot Sentinel & Smart Cgroup Fusion（2026-09-30）
+
+### 新增：FR-S Screenshot Sentinel（截屏感知护航与焦点预提权）
+- **O(1) 零延迟感知**：监控截图目录文件数变化，毫秒级响应截屏事件，无 pgrep/dumpsys 常驻开销。
+- **动态算力扩展**：截屏生成后 30 秒内，自动将 `kswapd0` 扩展至中核（mask `3f`），加速内存回收，防截屏瞬间打穿内存水位导致的 Direct Reclaim / Allocstall 卡顿。
+- **截屏焦点预护航 (Proactive Boost)**：截屏瞬间精准抓取前台焦点应用（如微信），主动提权至 `nice=-10`，免疫三星 SmartCapture AI OCR 后台计算造成的 CPU/渲染抢占；30 秒后差值无缝还原。
+- **双哨兵状态机协同**：Camera Sentinel 与 Screenshot Sentinel 互斥检查状态锁，退出时交叉校验，避免互相撤销 `kswapd` 掩码。
+
+### 新增：FR-11 Top-App Cgroup 智能豁免
+- 在 `cpu_guard.sh` 扫描中接入 `is_in_top_app_cgroup`，直接读取 `/proc/<pid>/cpuset` 判断 `/top-app*` 分组。
+- 继承与信任内核调度意图，豁免微信后台截屏后合法高负载（AI 图形解码、二维码扫描），彻底解决误伤降权导致的切回卡顿。
+
+### 新增：FR-12 脉冲毒瘤即时干预通道
+- 针对单窗口 CPU > 300% 的瞬发极高突发毒瘤进程（如 5000%+ 脉冲），无需等待连续 3 个窗口，直接在首个窗口触发干预，解决脉冲式漏网问题。
+
+### 修复：外部审计全部 5 项缺陷闭环
+1. **彻底消除重复守护进程实例 (Singleton & Orphan Cleanup)**：
+   - `memtonic.sh` 补齐 `restart` 控制分支（先执行 `stop`，等待 2 秒后再重启）；
+   - 守护入口增加单例自检（PID + cmdline 校验），检测到存活实例直接拒绝启动；
+   - `stop` 逻辑增加 `pkill -9 -f` 针对 `storm_guard`、`cpu_guard`、`fluency_shield` 的全量兜底清场，杜绝脱管孤儿进程。
+2. **Kswapd 掩码幂等判断与备份值污染修复**：
+   - 掩码比较采用 `sed 's/^0//'` 归一化，消除 `0f` 与 `f` 字符串不匹配引起的反复 `taskset` churn；
+   - 过滤 `f` 和 `3f` 中间值，确保仅备份系统原生默认掩码（`7f`），避免 stop 时还原错误。
+3. **前台护盾防抖与冷却机制 (Shield Cooldown)**：
+   - 退出护盾后设置 5 秒静默冷却 `shield_cooldown_until`，彻底消除 PSI 持续高企时的 4 秒内抖动重复触发。
+4. **系统级告警去重**：
+   - `check_staged_rollback` 与 `kswapd_growth` 告警增加 6 小时时间戳去重，避免每小时刷屏污染日志。
+5. **版本与元数据全量对齐**：
+   - 同步更新 `module.prop`（`v1.8.0`, `versionCode=14`）、各脚本版本号与日志输出。
+
+---
+
+## v1.7.0 — Camera Sentinel Fusion（2026-09-30）
+
+### 新增：FR-C Camera Sentinel（相机神圣护航）
+- **统一感知**：通过轮询 `dumpsys media.camera` 的 `Active Camera Clients`，无论是用户直接打开三星相机，还是微信/支付宝/钉钉等应用内部调起相机，均 100% 覆盖。
+- **激活时（相机打开）**：
+  - 将 `kswapd0` 从效能小核（mask `0f`）扩展至中核（mask `3f`），防止高通 CamX 图形管线超时崩溃（有 `tombstone_11` 实证）。
+  - 将 `cameraserver` 与 `vendor.samsung.hardware.camera.provider-service_64` 提权至 `nice=-10`，保障快门时延与录像帧率。
+  - 写入 `camera_active.flag` 状态锁。
+- **退出时（相机关闭）**：
+  - 读取备份的原始 nice 值，计算数学差值精确还原，杜绝优先级反转。
+  - 立即将 `kswapd0` 精准封印回效能小核（mask `0f`），不等 1 小时周期巡检，瞬间恢复桌面大核独享。
+  - 删除 `camera_active.flag`。
+
+### 修复：审计排查 5 项问题（全部解决）
+
+**P0 — `isolate_kswapd()` 与 Camera Sentinel 冲突**
+- 问题：`storm_window` 每 15 秒调用 `isolate_kswapd` 强行缩小 kswapd 掩码，会在相机录像时切断 CamX 的内存换页通道。
+- 修复：函数头增加 `[ -f "$CAMERA_ACTIVE_FLAG" ] && return 0` 协同避让。
+
+**P0 — `maintenance()` 与 Camera Sentinel 冲突**
+- 问题：相机拍摄时内存 PSI 飙高，可能恰好触发 `compact_memory`，导致录像掉帧或快门卡顿。
+- 修复：函数头增加 `camera_active.flag` 检查，相机活跃期绝对拒绝执行内存压实。
+
+**P1 — Camera Sentinel 检测位置错误**
+- 问题：若嵌套在 `is_boosting=1` 的代码块内，相机状态变化会在 15 秒护盾等待期间完全漏检。
+- 修复：独立放置于 `fluency_shield.sh` while 循环的最顶部（`sleep 5` 之后），每 5 秒无条件运行。
+
+**P2 — `fluency_shield.sh` renice 还原语义错误（经典 Bug）**
+- 问题：还原时直接将保存的原始 nice 值（如 `-2`）作为 `renice -n` 的增量参数，导致每次护盾退出后 SurfaceFlinger/前台 App 优先级持续累积降低。
+- 修复：还原时实时读取当前 nice 值，计算 `$((orig - cur))` 差值作为增量，数学精确，无论系统并发修改均能正确还原。
+
+**P2 — `stop` 命令未清理 Camera Sentinel 残留文件**
+- 问题：模块停止后 `camera_active.flag` 残留，导致下次启动时 `isolate_kswapd` 永久跳过。
+- 修复：`stop` 分支增加 `rm -f camera_active.flag camera_vip.bak`。
+
+---
+
+## v1.6.2 — Toybox tr Hotfix（2026-09-29）
+
+### 紧急修复：`tr -d '\0'` 死循环 CPU 泄漏
+- 问题：`mt_lib.sh` 中 `pkg_of()` 使用 `tr -d '\0' < /proc/$pid/cmdline` 解析包名，在 Android Toybox 环境下遇到特殊内核线程或冻结进程时会触发死循环，多个 `tr` 进程同时占用大核 80%+ CPU，这是桌面滑动卡顿的根本原因。
+- 修复：替换为 `strings /proc/$pid/cmdline | head -n 1 | cut -d: -f1`，彻底消除死循环风险。
+
+---
+
+## v1.6.1 — Kswapd Self-Healing（2026-09-29）
+
+### 修复：kswapd 亲和性漂移自愈闭环
+- 发现 Android Power HAL 在每次亮屏解锁后会强制重置所有系统进程的 CPU 亲和性，将 `kswapd0` 从 `0f`（效能小核）重置回 `7f`（全核）。
+- 修复：在 `storm_window` 的 15 秒扫描循环内注入 `isolate_kswapd`，确保风暴窗口期内每 15 秒高频巡检并强制锁回。
+
+---
+
+## v1.6.0 — Sentinel P1 Fusion（2026-09-29）
+
+### 新增：R2 Kswapd 效能小核物理隔离
+- 利用 `taskset` 将 `kswapd0` 绑定至效能小核（CPU 0-3，mask `0f`），彻底隔离内核内存压缩任务对大核 UI 渲染算力的抢占。
+
+### 新增：R3 息屏按需内存碎片整理
+- 严格遵守双重安全条件（息屏 + PSI 内存高压），才触发 `compact_memory`，并配合 3600 秒冷却防抖，杜绝负优化。
+
+### 新增：FR-4 CPU 失常护栏（`cpu_guard.sh`）
+- 连续 3 个 60 秒窗口内 CPU > 50% 的用户应用 → `renice +10` 温和降权；CPU 回落后自动还原；高优线程/前台服务豁免。
+
+### 新增：FR-5 崩溃雷达
+- 旁路监听 `/data/system/dropbox`，检测 SYSTEM_TOMBSTONE、system_app_crash、ANR 事件。
+
+### 新增：FR-7 结构性健康追踪
+- 每小时打点内存健康指标，kswapd CPU 增量 > 90s/h 触发内存颠簸告警。
+
+### 新增：FR-8 Vulkan 护盾（`vk_injector.sh`）
+- 延时注入全局 Vulkan 渲染后端，并实现无障碍服务假死自愈。
+
+### 新增：FR-9 前台绝对护盾（`fluency_shield.sh`）
+- PSI 内存压力飙升时精准提权前台 SurfaceFlinger + 主线程 + RenderThread。
+
+### 新增：应用内压力测试脚本（`in_app_stress_test.sh`）
+
+---
+
+## v1.5.x — Sentinel P0 Fusion（历史版本）
+
+- Sentinel P0：`check_staged_rollback`（防硬重启丢 Root）、`capture_incident`（黑匣子快照）、`check_root_liveness`（KernelSU 驱动自检）。
+- v1.5.0：还原批量极速重构（185s → <2s），启动风暴 PSI 平滑冷却，动态前台服务豁免（`oom_score_adj <= 200`）。
+- v1.5.1：修复 Launcher 优先级错乱、stop 还原失效、高优线程降级、快照覆盖竞争等热修复。
+

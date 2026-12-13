@@ -1,5 +1,10 @@
 #!/system/bin/sh
 # RMG NetGuard - KernelSU Manager 【执行】按钮入口 (action.sh)
+unset ASH_STANDALONE
+if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
+  export _RMG_MKSH=1
+  exec /system/bin/sh "$0" "$@"
+fi
 
 case ":$PATH:" in
   *:/data/adb/ksu/bin:*) ;;
@@ -12,7 +17,7 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v3.2.3}"
+_VER="${_VER:-v3.2.4}"
 
 echo "=========================================="
 echo "  RMG NetGuard ${_VER} 实时体检与自愈"
@@ -39,7 +44,7 @@ is_pid_alive() {
 }
 
 if [ "$DISABLED" = "0" ]; then
-  sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+  /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
 fi
 INOTIFY_PID=$(is_pid_alive "$RUN/inotify.pid" "on_agh.sh")
 CLASH_INO_PID=$(is_pid_alive "$RUN/clash_inotify.pid" "on_clash.sh")
@@ -48,7 +53,7 @@ echo "[1] 监听器与核心进程:"
 echo "  * inotifyd (on_agh.sh):   $([ -n "$INOTIFY_PID" ] && echo "运行中 (PID $INOTIFY_PID)" || echo '未运行')"
 echo "  * inotifyd (on_clash.sh): $([ -n "$CLASH_INO_PID" ] && echo "运行中 (PID $CLASH_INO_PID)" || echo '未运行')"
 
-JSON=$(sh "$MODDIR/scripts/netguard.sh" status 2>/dev/null | tail -n 1)
+JSON=$(/system/bin/sh "$MODDIR/scripts/netguard.sh" status 2>/dev/null | tail -n 1)
 if [ -n "$JSON" ]; then
   jget() {
     printf '%s\n' "$JSON" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p; s/.*\"$1\":\([0-9]*\).*/\1/p" | head -n 1

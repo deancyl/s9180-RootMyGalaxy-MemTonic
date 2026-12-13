@@ -1,9 +1,16 @@
 #!/system/bin/sh
+unset ASH_STANDALONE
+if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
+  export _RMG_MKSH=1
+  exec /system/bin/sh "$0" "$@"
+fi
 MODDIR="${0%/*}"
 [ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_netguard"
 RUN="$MODDIR/run"
 BKDIR="$RUN/backups"
 META_PKG="com.github.metacubex.clash.meta"
+IP_BIN="/system/bin/ip"
+[ -x "$IP_BIN" ] || IP_BIN="ip"
 
 for pair in "inotify.pid:on_agh.sh" "clash_inotify.pid:on_clash.sh"; do
   pf="$RUN/${pair%%:*}"; pat="${pair#*:}"
@@ -35,12 +42,12 @@ for _u in $_uids; do
 done
 _c=0
 for _pr in 15900 17500 24500; do
-  while ip rule show 2>/dev/null | grep -q "^${_pr}:"; do
-    ip rule del pref "$_pr" 2>/dev/null || break
+  while "$IP_BIN" rule show 2>/dev/null | grep -q "^${_pr}:"; do
+    "$IP_BIN" rule del pref "$_pr" 2>/dev/null || break
     _c=$(( _c + 1 )); [ "$_c" -ge 15 ] && break
   done
-  while ip -6 rule show 2>/dev/null | grep -q "^${_pr}:"; do
-    ip -6 rule del pref "$_pr" 2>/dev/null || break
+  while "$IP_BIN" -6 rule show 2>/dev/null | grep -q "^${_pr}:"; do
+    "$IP_BIN" -6 rule del pref "$_pr" 2>/dev/null || break
     _c=$(( _c + 1 )); [ "$_c" -ge 30 ] && break
   done
 done

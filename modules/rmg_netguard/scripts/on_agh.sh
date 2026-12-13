@@ -1,12 +1,13 @@
 #!/system/bin/sh
 # inotifyd 回调参数: $1=事件 $2=目录 $3=文件名
+unset ASH_STANDALONE
 MODDIR="${0%/*}"
 case "$MODDIR" in */scripts) MODDIR="${MODDIR%/scripts}" ;; *) MODDIR="/data/adb/modules/rmg_netguard" ;; esac
 
 [ "$3" = "agh.pid" ] || exit 0
 
 if [ "$1" = "d" ]; then
-  exec sh "$MODDIR/scripts/netguard.sh" on_agh_change "$1"
+  exec /system/bin/sh "$MODDIR/scripts/netguard.sh" on_agh_change "$1"
 fi
 
 # 读取 block_ipv6_dns 配置，确保 IPv4/IPv6 链均创建完毕后再注入 -o tun+
@@ -32,4 +33,4 @@ while [ "$i" -lt 16 ]; do
 done
 
 [ -f /data/adb/agh/bin/agh.pid ] || exit 0
-exec sh "$MODDIR/scripts/netguard.sh" on_agh_change "$1"
+exec /system/bin/sh "$MODDIR/scripts/netguard.sh" on_agh_change "$1"
