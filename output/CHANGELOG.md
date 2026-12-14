@@ -2,6 +2,21 @@
 
 ---
 
+## RMG NetGuard v3.2.5 (vc43) — `sniffer + geosite:cn` Systemic Anti-Deadlock, AGH `aghctl` Dual-Path/Atomic-Rename Linkage & Clean Offline Fallback（2026-12-14）
+
+### 修复 1：体系化根治国内 App/金融终端/推送 SDK 的 `fake-ip` 死锁与 `0.0.0.0` 重传
+- **升级为 `sniffer + geosite:cn / geosite:private` 规则化架构**：在 Clash `config.yaml` 中自动补建标准 Mihomo `sniffer:`（HTTP/TLS/QUIC 域名嗅探），并将 `fake-ip-filter` 升级为 `geosite:private`、`geosite:cn` + `+.samsungconnectivity.com`、`*.mcdn.bilivideo.cn`、`*.mcdn.bilivideo.com`、`*.szbdyd.com`、`+.wind.com.cn`、`+.windin.com`。
+- 彻底消除万德投顾终端、雷鸟 AR、同花顺、阿里云推送等国内长连接 App 的过期假 IP 死锁与广告直连 `0.0.0.0` 重传风暴，同时依托 SNI 嗅探完整保留 11 组代理子域（如 `services.googleapis.cn`、`*.apple.com`）与海外 `fake-ip` 代理链路。
+
+### 修复 2：完整适配新版 AdGuardHome (`20261212` / `aghctl`) 双 PID 路径与原子重命名事件
+- 新版 AGH 模块将 PID 文件由 `/data/adb/agh/bin/agh.pid` 迁移至 `/data/adb/agh/agh.pid`，且采用原子重命名写盘（触发 Toybox `inotifyd` 的 `y` / `IN_MOVED_TO` 事件）。
+- `agh_pid()` 与 `on_agh.sh` 同步兼容新旧双路径并将启动等待上限由 8s 提升至 20s；`ensure_listeners()` 将 AGH 监听扩展为 `/data/adb/agh:ndwy` + `/data/adb/agh/bin:ndwy`（Clash 监听同步补齐 `y` 事件），实测 `aghctl stop <-> start` 1 秒内双向自动联动。
+
+### 修复 3：清除 AGH 离线回退态中被墙的海外 DoH `fallback`
+- 修复此前 AGH 离线时 `override.json` 与 `config.yaml` 写入被墙的 `https://1.1.1.1/dns-query` / `https://dns.google/dns-query` 与 `fallback-filter` 冲突导致全机非 CN 解析超时的问题，离线态统一使用干净的国内直连 `["223.5.5.5","119.29.29.29"]` + `fallback: []`。
+
+---
+
 ## RMG NetGuard v3.2.4 (vc42) — Bilibili MCDN/Domestic Direct-Block Zero-Stall, `ASH_STANDALONE` Hard Isolation & `mksh`-Safe `flock`（2026-12-13）
 
 ### 修复 1：根治“开 Clash 加载 B 站视频 5 秒黑屏”及同类国内 `fake-ip → DIRECT → 0.0.0.0` 重传风暴

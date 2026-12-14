@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.2.4 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor & Clash Integration
+# RMG NetGuard v3.2.5 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor & Clash Integration
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP, 0 AGH config edits.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -26,7 +26,8 @@ FLAG_FB="$RUN/fallback"
 LOCK_FILE="$RUN/.lock.fd"
 LOCK_DIR="$RUN/.lock"
 
-AGH_PID_FILE="/data/adb/agh/bin/agh.pid"
+AGH_PID_FILE="/data/adb/agh/agh.pid"
+AGH_PID_FILE_LEGACY="/data/adb/agh/bin/agh.pid"
 AGH_CHAIN="ADGUARD_REDIRECT_DNS"
 AGH_CHAIN6="ADGUARD_REDIRECT_DNS6"
 AGH_BLOCK6="ADGUARD_BLOCK_DNS"
@@ -105,7 +106,11 @@ vpn_up() {
 
 agh_pid() {
   local p="" comm="" st=""
-  [ -r "$AGH_PID_FILE" ] && read -r p < "$AGH_PID_FILE" 2>/dev/null
+  if [ -r "$AGH_PID_FILE" ]; then
+    read -r p < "$AGH_PID_FILE" 2>/dev/null
+  elif [ -r "$AGH_PID_FILE_LEGACY" ]; then
+    read -r p < "$AGH_PID_FILE_LEGACY" 2>/dev/null
+  fi
   if [ -z "$p" ]; then
     p=$(pidof AdGuardHome 2>/dev/null)
     p="${p%% *}"
@@ -418,35 +423,23 @@ patch_clash() {
       fip_seen[fip_cnt] = 0
     }
     BEGIN {
-      in_dns=0; seen_dns=0; in_rules=0; dns_ind=""
+      in_dns=0; seen_dns=0; seen_sniffer=0; in_rules=0; dns_ind=""
       st_ns=0; em_ns=0; st_dns=0; em_dns=0; st_fb=0
       st_fip=0; seen_fip=0; fip_ind=""; fip_key_ind="    "
       st_nsp=0; nsp_ind=0
       f_z=0; f_g=0
       want_fb=(ns == "127.0.0.1:5591" ? 0 : 1)
       fip_cnt=0
-      # 单点维护 fake-ip-filter：连通性探活 + B站/高危.cn拦截子域 + 无代理冲突的国内大厂 DIRECT 主域
-      # 严禁加入 +.cn / +.apple.com / +.icloud-content.com / +.itunes.apple.com（存在代理子域冲突）
+      # 单点维护 fake-ip-filter：配合 sniffer 域名嗅探，使用 geosite:private + geosite:cn 体系化放行全部国内域名真 IP
+      # 彻底杜绝国内 App/金融终端/推送 SDK 的 fake-ip 死锁与 0.0.0.0 重传风暴，且不破坏 11 组境外代理子域规则
+      add_fip_rule("geosite:private", "geosite:private")
+      add_fip_rule("geosite:cn", "geosite:cn")
       add_fip_rule("+.samsungconnectivity.com", "samsungconnectivity\\.com")
       add_fip_rule("*.mcdn.bilivideo.cn", "mcdn\\.bilivideo\\.cn")
       add_fip_rule("*.mcdn.bilivideo.com", "mcdn\\.bilivideo\\.com")
       add_fip_rule("*.szbdyd.com", "szbdyd\\.com")
-      add_fip_rule("*.uc.cn", "(\\*|\\+)\\.uc\\.cn")
-      add_fip_rule("*.qq.com.cn", "(\\*|\\+)\\.qq\\.com\\.cn")
-      add_fip_rule("+.qq.com", "(\\*|\\+)\\.qq\\.com([^.]|$)")
-      add_fip_rule("+.tencent.com", "(\\*|\\+)\\.tencent\\.com")
-      add_fip_rule("+.bilibili.com", "(\\*|\\+)\\.bilibili\\.com")
-      add_fip_rule("+.bilivideo.com", "(\\*|\\+)\\.bilivideo\\.com")
-      add_fip_rule("+.taobao.com", "(\\*|\\+)\\.taobao\\.com")
-      add_fip_rule("+.alicdn.com", "(\\*|\\+)\\.alicdn\\.com")
-      add_fip_rule("+.alipay.com", "(\\*|\\+)\\.alipay\\.com")
-      add_fip_rule("+.baidu.com", "(\\*|\\+)\\.baidu\\.com")
-      add_fip_rule("+.163.com", "(\\*|\\+)\\.163\\.com")
-      add_fip_rule("+.amap.com", "(\\*|\\+)\\.amap\\.com")
-      add_fip_rule("+.meituan.com", "(\\*|\\+)\\.meituan\\.com")
-      add_fip_rule("+.meituan.net", "(\\*|\\+)\\.meituan\\.net")
-      add_fip_rule("+.dianping.com", "(\\*|\\+)\\.dianping\\.com")
-      add_fip_rule("+.ele.me", "(\\*|\\+)\\.ele\\.me")
+      add_fip_rule("+.wind.com.cn", "wind\\.com\\.cn")
+      add_fip_rule("+.windin.com", "windin\\.com")
     }
     {
       if (st_ns == 1) {
@@ -494,6 +487,10 @@ patch_clash() {
     }
     /^dns:[[:space:]]*(#.*)?$/ {
       in_dns=1; seen_dns=1; in_rules=0; dns_ind=""; seen_fip=0; print; next
+    }
+    /^sniffer:[[:space:]]*(#.*)?$/ {
+      emit_missing_fip()
+      seen_sniffer=1; in_dns=0; in_rules=0; print; next
     }
     /^rules:[[:space:]]*(#.*)?$/ {
       emit_missing_fip()
@@ -544,17 +541,12 @@ patch_clash() {
     }
     in_dns && /^[[:space:]]*fallback:[[:space:]]*\[/ {
       match($0,/^[[:space:]]*/); p=substr($0,1,RLENGTH)
-      if (!want_fb) { print p "fallback: []" } else { print p "fallback: [1.1.1.1, 8.8.8.8]" }
+      print p "fallback: []"
       next
     }
     in_dns && /^[[:space:]]*fallback:([[:space:]]*(#.*)?)?$/ {
       match($0,/^[[:space:]]*/); p=substr($0,1,RLENGTH)
-      if (!want_fb) {
-        print p "fallback: []"
-      } else {
-        print p "fallback:"
-        print p "  - 1.1.1.1"
-      }
+      print p "fallback: []"
       st_fb=1; next
     }
     in_rules && /^[[:space:]]*#[[:space:]]*rmg_netguard/ { next }
@@ -606,13 +598,23 @@ patch_clash() {
         print "  enhanced-mode: fake-ip"
         print "  nameserver:"
         print "    - " ns
-        if (!want_fb) {
-          print "  fallback: []"
-        } else {
-          print "  fallback: [1.1.1.1, 8.8.8.8]"
-        }
+        print "  fallback: []"
         print "  fake-ip-filter:"
         flush_fip_block("    ")
+      }
+      if (!seen_sniffer) {
+        print "sniffer:"
+        print "  enable: true"
+        print "  force-dns-mapping: true"
+        print "  parse-pure-ip: true"
+        print "  sniff:"
+        print "    HTTP:"
+        print "      ports: [80, 8080-8880]"
+        print "      override-destination: true"
+        print "    TLS:"
+        print "      ports: [443, 8443]"
+        print "    QUIC:"
+        print "      ports: [443, 8443]"
       }
     }
   ' "$CFG" > "$RUN/.cfg.tmp.$$" || { rm -f "$RUN/.cfg.tmp.$$"; return 1; }
@@ -635,7 +637,7 @@ patch_clash() {
     if [ "$target_ns" = "$NS5591" ]; then
       printf '%s\n' '{"dns":{"enable":true,"enhanced-mode":"fake-ip","nameserver":["127.0.0.1:5591"],"fallback":[],"default-nameserver":["223.5.5.5"]}}' > "$ov_tmp"
     else
-      printf '%s\n' '{"dns":{"enable":true,"enhanced-mode":"fake-ip","nameserver":["223.5.5.5","119.29.29.29"],"fallback":["https://1.1.1.1/dns-query","https://dns.google/dns-query"],"default-nameserver":["223.5.5.5"]}}' > "$ov_tmp"
+      printf '%s\n' '{"dns":{"enable":true,"enhanced-mode":"fake-ip","nameserver":["223.5.5.5","119.29.29.29"],"fallback":[],"default-nameserver":["223.5.5.5"]}}' > "$ov_tmp"
     fi
     if [ -s "$ov_tmp" ] && ! cmp -s "$ov_tmp" "$META_OVERRIDE" 2>/dev/null; then
       date +%s > "$RUN/.patch_ts" 2>/dev/null
@@ -662,26 +664,25 @@ is_profile_patched() {
   active_profile || return 1
   grep -q "$PATCH_MARKER" "$CFG" 2>/dev/null || return 1
   grep -qE "^dns:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
+  grep -qE "^sniffer:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
   if grep -qE "^[[:space:]]*nameserver:" "$CFG" 2>/dev/null; then
     grep -q "$NS5591" "$CFG" 2>/dev/null || return 1
   fi
   for _fpat in \
+    "geosite:private" \
+    "geosite:cn" \
     "samsungconnectivity\.com" \
     "mcdn\.bilivideo\.cn" \
     "mcdn\.bilivideo\.com" \
     "szbdyd\.com" \
-    "(\*|\+)\.uc\.cn" \
-    "(\*|\+)\.qq\.com\.cn" \
-    "(\*|\+)\.qq\.com([^.]|$)" \
-    "(\*|\+)\.bilibili\.com" \
-    "(\*|\+)\.amap\.com" \
-    "(\*|\+)\.ele\.me"
+    "wind\.com\.cn" \
+    "windin\.com"
   do
     grep -qE "$_fpat" "$CFG" 2>/dev/null || return 1
   done
   if [ -f "$META_OVERRIDE" ]; then
     grep -q "$NS5591" "$META_OVERRIDE" 2>/dev/null || return 1
-    grep -q "dot\.sb" "$META_OVERRIDE" 2>/dev/null && return 1
+    grep -qE "dot\.sb|dns\.google|1\.1\.1\.1" "$META_OVERRIDE" 2>/dev/null && return 1
   fi
   grep -v '^[[:space:]]*#' "$CFG" 2>/dev/null | grep -qE "(https://(dns\.cloudflare\.com|1\.1\.1\.1|1\.0\.0\.1|dns\.google|8\.8\.8\.8|8\.8\.4\.4)/dns-query|tls://(dns\.cloudflare\.com|1\.1\.1\.1|dns\.google))" && return 1
   return 0
@@ -713,15 +714,18 @@ refresh_clash_watch() {
 ensure_listeners() {
   command -v inotifyd >/dev/null 2>&1 || return 0
   local pf p alive
-  # 1. AGH listener self-heal
-  if [ -d /data/adb/agh/bin ]; then
+  # 1. AGH listener self-heal (同时监听新版 /data/adb/agh/agh.pid 与旧版 /data/adb/agh/bin/agh.pid)
+  if [ -d /data/adb/agh ]; then
     pf="$RUN/inotify.pid"; p=""; alive=0
     [ -r "$pf" ] && read -r p < "$pf" 2>/dev/null
     case "$p" in ''|*[!0-9]*) ;; *)
       [ -r "/proc/$p/cmdline" ] && grep -q "on_agh.sh" "/proc/$p/cmdline" 2>/dev/null && alive=1 ;;
     esac
     if [ "$alive" = "0" ]; then
-      nohup inotifyd "$MODDIR/scripts/on_agh.sh" /data/adb/agh/bin:nd </dev/null >/dev/null 2>&1 9>&- &
+      local agh_watch="/data/adb/agh:ndwy"
+      [ -d /data/adb/agh/bin ] && agh_watch="${agh_watch} /data/adb/agh/bin:ndwy"
+      # shellcheck disable=SC2086
+      nohup inotifyd "$MODDIR/scripts/on_agh.sh" $agh_watch </dev/null >/dev/null 2>&1 9>&- &
       echo $! > "$pf"
     fi
   fi
@@ -735,11 +739,11 @@ ensure_listeners() {
     esac
     if [ "$alive" = "0" ]; then
       local watch_args="${meta_base}/files:nd" _pdir
-      [ -d "${meta_base}/shared_prefs" ] && watch_args="${watch_args} ${meta_base}/shared_prefs:wm"
-      [ -d "${meta_base}/files/clash" ] && watch_args="${watch_args} ${meta_base}/files/clash:wm"
+      [ -d "${meta_base}/shared_prefs" ] && watch_args="${watch_args} ${meta_base}/shared_prefs:wy"
+      [ -d "${meta_base}/files/clash" ] && watch_args="${watch_args} ${meta_base}/files/clash:wy"
       [ -d "${meta_base}/files/imported" ] && watch_args="${watch_args} ${meta_base}/files/imported:nd"
       for _pdir in "${meta_base}/files/imported"/*; do
-        [ -d "$_pdir" ] && watch_args="${watch_args} ${_pdir}:wmn"
+        [ -d "$_pdir" ] && watch_args="${watch_args} ${_pdir}:wny"
       done
       # shellcheck disable=SC2086
       nohup inotifyd "$MODDIR/scripts/on_clash.sh" $watch_args </dev/null >/dev/null 2>&1 9>&- &
@@ -829,7 +833,7 @@ do_status() {
     uid0_route=1
   fi
   if is_profile_patched; then patched="yes"; fi
-  local ver="v3.2.4"
+  local ver="v3.2.5"
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)

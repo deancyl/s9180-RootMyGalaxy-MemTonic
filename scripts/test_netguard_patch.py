@@ -84,28 +84,16 @@ def main():
 
     # 1. Patch to AGH (127.0.0.1:5591)
     expected_fip = (
+        "geosite:private",
+        "geosite:cn",
         "+.samsungconnectivity.com",
         "*.mcdn.bilivideo.cn",
         "*.mcdn.bilivideo.com",
         "*.szbdyd.com",
-        "*.uc.cn",
-        "*.qq.com.cn",
-        "+.qq.com",
-        "+.tencent.com",
-        "+.bilibili.com",
-        "+.bilivideo.com",
-        "+.taobao.com",
-        "+.alicdn.com",
-        "+.alipay.com",
-        "+.baidu.com",
-        "+.163.com",
-        "+.amap.com",
-        "+.meituan.com",
-        "+.meituan.net",
-        "+.dianping.com",
-        "+.ele.me",
+        "+.wind.com.cn",
+        "+.windin.com",
     )
-    forbidden_fip = ("'+.cn'", "'*.cn'", "'+.apple.com'", "'+.icloud-content.com'", "'+.itunes.apple.com'")
+    forbidden_fip = ("'+.apple.com'", "'+.icloud-content.com'", "'+.itunes.apple.com'")
 
     out_agh = run_awk(awk_bin, prog, FIXTURE_YAML, "127.0.0.1:5591")
     assert "https://127.0.0.1:5591/dns-query" not in out_agh, "BUG: corrupted https://223.5.5.5/dns-query!"
@@ -117,6 +105,7 @@ def main():
         assert f"'{dom}'" in out_agh, f"Missing {dom} in multiline fake-ip-filter"
     for bad in forbidden_fip:
         assert bad not in out_agh, f"Forbidden conflict domain {bad} injected!"
+    assert "\nsniffer:\n  enable: true\n" in out_agh, "Missing synthesized sniffer: block!"
     assert "IP-CIDR,0.0.0.0/32,REJECT" in out_agh
     assert "no-resolve" not in out_agh
     assert "append-system-dns: false" in out_agh

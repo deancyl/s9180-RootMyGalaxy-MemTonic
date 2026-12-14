@@ -18,8 +18,8 @@ if [ -r /data/adb/agh/settings.conf ]; then
 fi
 
 i=0
-while [ "$i" -lt 16 ]; do
-  [ -f /data/adb/agh/bin/agh.pid ] || exit 0
+while [ "$i" -lt 40 ]; do
+  [ -f /data/adb/agh/agh.pid ] || [ -f /data/adb/agh/bin/agh.pid ] || exit 0
   if grep -q ":15D7 " /proc/net/udp /proc/net/udp6 2>/dev/null && \
      iptables -w -t nat -L ADGUARD_REDIRECT_DNS >/dev/null 2>&1; then
     if [ "$blk_v6" = "true" ]; then
@@ -32,5 +32,5 @@ while [ "$i" -lt 16 ]; do
   i=$(( i + 1 ))
 done
 
-[ -f /data/adb/agh/bin/agh.pid ] || exit 0
+[ -f /data/adb/agh/agh.pid ] || [ -f /data/adb/agh/bin/agh.pid ] || exit 0
 exec /system/bin/sh "$MODDIR/scripts/netguard.sh" on_agh_change "$1"
