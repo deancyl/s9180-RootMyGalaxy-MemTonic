@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.2.5 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor & Clash Integration
+# RMG NetGuard v3.2.6 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor & Clash Integration
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP, 0 AGH config edits.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -423,7 +423,7 @@ patch_clash() {
       fip_seen[fip_cnt] = 0
     }
     BEGIN {
-      in_dns=0; seen_dns=0; seen_sniffer=0; in_rules=0; dns_ind=""
+      in_dns=0; seen_dns=0; in_sniffer=0; seen_sniffer=0; in_rules=0; dns_ind=""
       st_ns=0; em_ns=0; st_dns=0; em_dns=0; st_fb=0
       st_fip=0; seen_fip=0; fip_ind=""; fip_key_ind="    "
       st_nsp=0; nsp_ind=0
@@ -486,19 +486,23 @@ patch_clash() {
       }
     }
     /^dns:[[:space:]]*(#.*)?$/ {
-      in_dns=1; seen_dns=1; in_rules=0; dns_ind=""; seen_fip=0; print; next
+      in_dns=1; seen_dns=1; in_sniffer=0; in_rules=0; dns_ind=""; seen_fip=0; print; next
     }
     /^sniffer:[[:space:]]*(#.*)?$/ {
       emit_missing_fip()
-      seen_sniffer=1; in_dns=0; in_rules=0; print; next
+      seen_sniffer=1; in_sniffer=1; in_dns=0; in_rules=0; print; next
     }
     /^rules:[[:space:]]*(#.*)?$/ {
       emit_missing_fip()
-      in_rules=1; in_dns=0; print; next
+      in_rules=1; in_dns=0; in_sniffer=0; print; next
     }
     /^[A-Za-z0-9_-]+:/ {
       emit_missing_fip()
-      in_dns=0; in_rules=0
+      in_dns=0; in_sniffer=0; in_rules=0
+    }
+    in_sniffer && /override-destination:[[:space:]]*true/ {
+      gsub(/override-destination:[[:space:]]*true/, "override-destination: false")
+      print; next
     }
     in_dns && dns_ind == "" && /^[[:space:]]+[A-Za-z0-9_-]+:/ {
       match($0,/^[[:space:]]*/); dns_ind=substr($0,1,RLENGTH)
@@ -607,10 +611,11 @@ patch_clash() {
         print "  enable: true"
         print "  force-dns-mapping: true"
         print "  parse-pure-ip: true"
+        print "  override-destination: false"
         print "  sniff:"
         print "    HTTP:"
         print "      ports: [80, 8080-8880]"
-        print "      override-destination: true"
+        print "      override-destination: false"
         print "    TLS:"
         print "      ports: [443, 8443]"
         print "    QUIC:"
@@ -665,6 +670,7 @@ is_profile_patched() {
   grep -q "$PATCH_MARKER" "$CFG" 2>/dev/null || return 1
   grep -qE "^dns:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
   grep -qE "^sniffer:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
+  awk '/^sniffer:[[:space:]]*(#.*)?$/{f=1;next} /^[A-Za-z0-9_-]+:/{f=0} f && /override-destination:[[:space:]]*true/{exit 1}' "$CFG" 2>/dev/null || return 1
   if grep -qE "^[[:space:]]*nameserver:" "$CFG" 2>/dev/null; then
     grep -q "$NS5591" "$CFG" 2>/dev/null || return 1
   fi
@@ -833,7 +839,7 @@ do_status() {
     uid0_route=1
   fi
   if is_profile_patched; then patched="yes"; fi
-  local ver="v3.2.5"
+  local ver="v3.2.6"
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)

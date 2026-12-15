@@ -2,6 +2,14 @@
 
 ---
 
+## RMG NetGuard v3.2.6 (vc44) — Safe `sniffer` (`override-destination: false`) & Pure-UDP `1.2s` AGH Alignment（2026-12-15）
+
+### 修复：消除 `sniffer` 改写 HTTP 直连 IP 引发的 B 站重传，并配合 AGH 对齐 Android 16 `netd` 3 秒超时红线
+- **禁止 `sniffer` 篡改直连目标地址**：`patch_clash()` 在合成与清洗已有 `sniffer:` 段时，统一将 `override-destination: true` 修正为 `override-destination: false`（`is_profile_patched()` 同步校验），避免 B 站等国内 App 对 80 端口做 IP 直连（如 `117.185.18.212:80`）时被强行改写回 `httpdns.bilivideo.com` 后遭 AGH 拦截触发 `dial tcp 0.0.0.0:80: connection refused` 重传风暴。
+- **配套 AGH 上游加固（实机验证）**：Android 16 `netd` 在 5G 下 `base_timeout=3000ms`，实机 `AdGuardHome.yaml` 移除高频半开超时的 DoH、改为纯无状态并行 UDP（`223.5.5.5`、`119.29.29.29`、`223.6.6.6`，备 `1.12.12.12`）并将 `upstream_timeout` 压紧至 `1.2s`（最坏 `2.4s < netd 3.0s`），彻底杜绝 `netd` 标 `BROKEN` 引发的京东等绕过列表 App 间歇性联网失败。
+
+---
+
 ## RMG NetGuard v3.2.5 (vc43) — `sniffer + geosite:cn` Systemic Anti-Deadlock, AGH `aghctl` Dual-Path/Atomic-Rename Linkage & Clean Offline Fallback（2026-12-14）
 
 ### 修复 1：体系化根治国内 App/金融终端/推送 SDK 的 `fake-ip` 死锁与 `0.0.0.0` 重传
