@@ -2,6 +2,23 @@
 
 ---
 
+## RMG NetGuard v3.3.0 (vc45) — WebUI 全栈坑点体检（`doctor`）与一键修复（`repair`）（2026-12-16）
+
+### 新增：将历次全部真实踩坑点固化进 WebUI「9 项全栈体检 + 一键全栈修复」
+- **9 项全栈体检（`netguard.sh doctor`）与 WebUI 可视化面板**：
+  1. **AGH 防倒灌路由**：校验 IPv4/IPv6 `pref 24500 nop` 与 `pref 17500 fwmark 0x0/0x3ffff uidrange 0-0 goto 24500` 无 `unresolved` 及 `iproute2` 可用性；
+  2. **53 端口劫持与豁免**：校验 `ADGUARD_REDIRECT_DNS` 顶部 `-o tun+ -j RETURN` 与 `CaptivePortal`/`NetworkStack` 豁免，并拦截“AGH 离线但劫持链残留”断网隐患；
+  3. **双 `inotifyd` 自动联动**：检查 AGH（兼容新版 `aghctl` 双路径 `/data/adb/agh` + `/data/adb/agh/bin`）与 Clash 监听器存活；
+  4. **AGH 上游防僵死（3s 红线）**：审计 `AdGuardHome.yaml` 是否存在易半开僵死的 DoH/DoT 上游、非 `parallel` 模式或超长超时（`> 1.5s` 触碰 Android 16 `netd` 3s 红线）；
+  5. **B 站业务接口白名单**：检测 `user_rules` 是否放行 `@@||interface.bilibili.com^`（防止 HaGeZi 等过滤列表误拦）；
+  6. **Clash 串联与防死锁补丁**：校验 `sniffer`（`override-destination: false`）、`geosite:cn`/`geosite:private`、`override.json` 与 `nameserver-policy` 无被墙 DoH；
+  7. **Clash 内存配置同步告警（`clash_stale`）**：比对磁盘 `config.yaml` mtime 与运行中 Clash 进程启动时间，彻底杜绝“磁盘已修好、运行中 Clash 内存未重载旧配置”的盲区，WebUI 顶部醒目横幅提示手动关开一次 Clash 生效；
+  8. **Android `netd` DNS 评分健康度**：实时读取 `dumpsys dnsresolver` 检查是否存在 `BROKEN` DNS；
+  9. **KernelSU 模块状态**：检测残留 `update` 锁定标记（防锁死管理器开关与隐藏 WebUI/Action 按钮）。
+- **一键全栈修复（`netguard.sh repair`）**：在 `with_lock` 下按安全顺序幂等修复上述全部异常项；修正 `AdGuardHome.yaml` 前自动备份至 `/data/local/tmp/AdGuardHome.yaml.netguard.bak` 并保留原有全部自定义规则；重启 AGH 时显式附加 `9>&-` 关闭 `flock` fd，杜绝守护进程继承锁导致的二次调用死锁；二次运行零改动幂等。
+
+---
+
 ## RMG NetGuard v3.2.6 (vc44) — Safe `sniffer` (`override-destination: false`) & Pure-UDP `1.2s` AGH Alignment（2026-12-15）
 
 ### 修复：消除 `sniffer` 改写 HTTP 直连 IP 引发的 B 站重传，并配合 AGH 对齐 Android 16 `netd` 3 秒超时红线

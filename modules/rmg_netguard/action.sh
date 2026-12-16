@@ -17,7 +17,7 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v3.2.6}"
+_VER="${_VER:-v3.3.0}"
 
 echo "=========================================="
 echo "  RMG NetGuard ${_VER} 实时体检与自愈"

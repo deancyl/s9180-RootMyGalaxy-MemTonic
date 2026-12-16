@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.2.6 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor & Clash Integration
+# RMG NetGuard v3.3.0 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration & One-Click Doctor/Repair
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP, 0 AGH config edits.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -28,6 +28,9 @@ LOCK_DIR="$RUN/.lock"
 
 AGH_PID_FILE="/data/adb/agh/agh.pid"
 AGH_PID_FILE_LEGACY="/data/adb/agh/bin/agh.pid"
+AGH_YAML="/data/adb/agh/bin/AdGuardHome.yaml"
+AGH_CTL="/data/adb/agh/bin/aghctl"
+AGH_TOOL_LEGACY="/data/adb/agh/scripts/tool.sh"
 AGH_CHAIN="ADGUARD_REDIRECT_DNS"
 AGH_CHAIN6="ADGUARD_REDIRECT_DNS6"
 AGH_BLOCK6="ADGUARD_BLOCK_DNS"
@@ -822,9 +825,462 @@ do_stop() {
   echo "OK: stopped"
 }
 
+# 核心 3：检测运行中的 Clash 内存配置是否落后于磁盘已补丁文件（防“磁盘已改、内存未重载”盲区）
+clash_is_stale() {
+  vpn_up || return 1
+  active_profile || return 1
+  local cfg_ts="" pid="" best_ts=0 p_ts=""
+  cfg_ts=$(stat -c %Y "$CFG" 2>/dev/null)
+  case "$cfg_ts" in ''|*[!0-9]*) return 1 ;; esac
+  for pid in $(pidof "$META_PKG" "${META_PKG}:background" 2>/dev/null); do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    p_ts=$(stat -c %Y "/proc/$pid" 2>/dev/null)
+    case "$p_ts" in ''|*[!0-9]*) continue ;; esac
+    [ "$p_ts" -gt "$best_ts" ] && best_ts="$p_ts"
+  done
+  [ "$best_ts" -gt 0 ] || return 1
+  [ "$cfg_ts" -gt $(( best_ts + 2 )) ] && return 0
+  return 1
+}
+
+# 核心 4：AGH 上游配置体检与一键修复（对齐 Android 16 netd 3s 红线：纯 UDP 并行 + 1.2s 超时 + B站 interface.bilibili.com 放行）
+agh_yaml_audit_upstream() {
+  [ -r "$AGH_YAML" ] || { echo "skip|未检测到 AdGuardHome.yaml"; return 0; }
+  awk '
+    BEGIN { in_dns=0; st=""; mode=""; timeout=""; has_doh=0; up_cnt=0; fb_cnt=0 }
+    /^dns:[[:space:]]*(#.*)?$/ { in_dns=1; next }
+    /^[A-Za-z0-9_-]+:/ { in_dns=0; st="" }
+    !in_dns { next }
+    /^[[:space:]]+upstream_mode:/ {
+      s=$0; sub(/^[^:]+:[[:space:]]*/, "", s); sub(/[[:space:]]*#.*/, "", s); gsub(/["'\''[:space:]]/, "", s); mode=s; st=""; next
+    }
+    /^[[:space:]]+upstream_timeout:/ {
+      s=$0; sub(/^[^:]+:[[:space:]]*/, "", s); sub(/[[:space:]]*#.*/, "", s); gsub(/["'\''[:space:]]/, "", s); timeout=s; st=""; next
+    }
+    /^[[:space:]]+upstream_dns:[[:space:]]*$/ { st="up"; next }
+    /^[[:space:]]+fallback_dns:[[:space:]]*$/ { st="fb"; next }
+    /^[[:space:]]+[A-Za-z0-9_-]+:/ { st=""; next }
+    st == "up" && /^[[:space:]]+-[[:space:]]+/ {
+      up_cnt++
+      if ($0 ~ /(https:\/\/|tls:\/\/|quic:\/\/|h3:\/\/|sdns:\/\/)/) has_doh=1
+      next
+    }
+    st == "fb" && /^[[:space:]]+-[[:space:]]+/ {
+      fb_cnt++
+      if ($0 ~ /(https:\/\/|tls:\/\/|quic:\/\/|h3:\/\/|sdns:\/\/)/) has_doh=1
+      next
+    }
+    END {
+      t_ok=0
+      if (timeout ~ /^[0-9]+(\.[0-9]+)?s$/) {
+        tv=timeout; sub(/s$/, "", tv)
+        if (tv + 0 > 0 && tv + 0 <= 1.5) t_ok=1
+      } else if (timeout ~ /^[0-9]+ms$/) {
+        tv=timeout; sub(/ms$/, "", tv)
+        if (tv + 0 > 0 && tv + 0 <= 1500) t_ok=1
+      }
+      if (has_doh) {
+        printf "fail|含DoH/DoT有状态上游(切网易半开僵死), timeout=%s, mode=%s\n", (timeout==""?"默认":timeout), (mode==""?"默认":mode)
+      } else if (!t_ok) {
+        printf "fail|超时%s过长(易触Android 3s红线), mode=%s\n", (timeout==""?"默认10s":timeout), (mode==""?"默认":mode)
+      } else if (mode != "parallel") {
+        printf "warn|非parallel并行模式(当前%s), timeout=%s\n", (mode==""?"load_balance":mode), timeout
+      } else if (up_cnt < 2) {
+        printf "warn|主上游少于2个(%d个), timeout=%s\n", up_cnt, timeout
+      } else {
+        printf "ok|纯UDP并行(%d主+%d备), timeout=%s\n", up_cnt, fb_cnt, timeout
+      }
+    }
+  ' "$AGH_YAML" 2>/dev/null
+}
+
+agh_yaml_bili_ok() {
+  [ -r "$AGH_YAML" ] || return 2
+  awk '
+    BEGIN { in_ur=0; ok=0 }
+    /^user_rules:[[:space:]]*\[/ { if ($0 ~ /@@\|\|interface\.bilibili\.com\^/) ok=1; next }
+    /^user_rules:[[:space:]]*(#.*)?$/ { in_ur=1; next }
+    /^[A-Za-z0-9_-]+:/ { in_ur=0 }
+    in_ur && /@@\|\|interface\.bilibili\.com\^/ { ok=1 }
+    END { exit (ok ? 0 : 1) }
+  ' "$AGH_YAML" 2>/dev/null
+}
+
+agh_yaml_repair() {
+  [ -r "$AGH_YAML" ] || return 2
+  local tmp="$RUN/.agh.yaml.tmp.$$"
+  awk '
+    BEGIN {
+      in_dns=0; st=""; in_ur=0; seen_ur=0; seen_bili=0
+      seen_mode=0; seen_to=0; seen_up=0; seen_fb=0; dns_ind="  "
+    }
+    function emit_dns_missing() {
+      if (!in_dns) return
+      if (!seen_mode) { print dns_ind "upstream_mode: parallel"; seen_mode=1 }
+      if (!seen_to)   { print dns_ind "upstream_timeout: 1.2s"; seen_to=1 }
+      if (!seen_up) {
+        print dns_ind "upstream_dns:"
+        print dns_ind "  - 223.5.5.5"
+        print dns_ind "  - 119.29.29.29"
+        print dns_ind "  - 223.6.6.6"
+        seen_up=1
+      }
+      if (!seen_fb) {
+        print dns_ind "fallback_dns:"
+        print dns_ind "  - 1.12.12.12"
+        seen_fb=1
+      }
+    }
+    function emit_bili_rule() {
+      if (in_ur && !seen_bili) {
+        print "  - '\''@@||interface.bilibili.com^'\''"
+        seen_bili=1
+      }
+    }
+    st == "skip_list" {
+      if ($0 ~ /^[[:space:]]+-[[:space:]]/) next
+      if ($0 ~ /^[[:space:]]*(#.*)?$/) { print; next }
+      st=""
+    }
+    /^dns:[[:space:]]*(#.*)?$/ {
+      emit_bili_rule(); in_ur=0; in_dns=1; print; next
+    }
+    /^user_rules:[[:space:]]*\[\][[:space:]]*(#.*)?$/ {
+      emit_dns_missing(); in_dns=0; in_ur=0; seen_ur=1; seen_bili=1
+      print "user_rules:"
+      print "  - '\''@@||interface.bilibili.com^'\''"
+      next
+    }
+    /^user_rules:[[:space:]]*(#.*)?$/ {
+      emit_dns_missing(); in_dns=0; in_ur=1; seen_ur=1; print; next
+    }
+    /^[A-Za-z0-9_-]+:/ {
+      emit_dns_missing(); in_dns=0
+      emit_bili_rule(); in_ur=0
+    }
+    in_dns && /^[[:space:]]+[A-Za-z0-9_-]+:/ {
+      match($0, /^[[:space:]]*/); dns_ind=substr($0, 1, RLENGTH)
+    }
+    in_dns && /^[[:space:]]+upstream_mode:/ {
+      print dns_ind "upstream_mode: parallel"; seen_mode=1; next
+    }
+    in_dns && /^[[:space:]]+upstream_timeout:/ {
+      print dns_ind "upstream_timeout: 1.2s"; seen_to=1; next
+    }
+    in_dns && /^[[:space:]]+upstream_dns:/ {
+      print dns_ind "upstream_dns:"
+      print dns_ind "  - 223.5.5.5"
+      print dns_ind "  - 119.29.29.29"
+      print dns_ind "  - 223.6.6.6"
+      seen_up=1
+      if ($0 ~ /^[[:space:]]+upstream_dns:[[:space:]]*(#.*)?$/) st="skip_list"
+      next
+    }
+    in_dns && /^[[:space:]]+fallback_dns:/ {
+      print dns_ind "fallback_dns:"
+      print dns_ind "  - 1.12.12.12"
+      seen_fb=1
+      if ($0 ~ /^[[:space:]]+fallback_dns:[[:space:]]*(#.*)?$/) st="skip_list"
+      next
+    }
+    in_ur && /@@\|\|interface\.bilibili\.com\^/ {
+      seen_bili=1
+    }
+    { print }
+    END {
+      emit_dns_missing()
+      emit_bili_rule()
+      if (!seen_ur) {
+        print "user_rules:"
+        print "  - '\''@@||interface.bilibili.com^'\''"
+      }
+    }
+  ' "$AGH_YAML" > "$tmp" 2>/dev/null
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
+  if cmp -s "$tmp" "$AGH_YAML" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    return 3
+  fi
+  cp -a "$AGH_YAML" "/data/local/tmp/AdGuardHome.yaml.netguard.bak" 2>/dev/null
+  cat "$tmp" > "$AGH_YAML" 2>/dev/null
+  local rc=$?
+  rm -f "$tmp" 2>/dev/null
+  return "$rc"
+}
+
+agh_restart_safe() {
+  if [ -x "$AGH_CTL" ]; then
+    "$AGH_CTL" stop </dev/null >/dev/null 2>&1 9>&-
+    sleep 1
+    "$AGH_CTL" start </dev/null >/dev/null 2>&1 9>&-
+  elif [ -x "$AGH_TOOL_LEGACY" ]; then
+    "$AGH_TOOL_LEGACY" restart </dev/null >/dev/null 2>&1 9>&-
+  else
+    return 1
+  fi
+  local i=0 p=0
+  while [ "$i" -lt 20 ]; do
+    p=$(agh_pid)
+    [ "$p" != "0" ] && agh_port_up && return 0
+    sleep 0.5 2>/dev/null || sleep 1
+    i=$(( i + 1 ))
+  done
+  return 1
+}
+
+netd_audit() {
+  local dump broken_cnt
+  dump=$(dumpsys dnsresolver 2>/dev/null)
+  [ -n "$dump" ] || { echo "skip|无法读取 dnsresolver"; return 0; }
+  broken_cnt=$(echo "$dump" | grep -c "BROKEN" 2>/dev/null)
+  if [ "${broken_cnt:-0}" -gt 0 ]; then
+    echo "fail|检测到 ${broken_cnt} 个 DNS 被标为 BROKEN (建议开关飞行模式)"
+    return 0
+  fi
+  echo "ok|系统 DNS 评分正常，无 BROKEN"
+}
+
+do_doctor() {
+  local ok_cnt=0 warn_cnt=0 fail_cnt=0 need_clash=0
+  local items="" sep=""
+
+  _add_item() {
+    local id="$1" title="$2" st="$3" detail="$4"
+    case "$st" in
+      ok) ok_cnt=$(( ok_cnt + 1 )) ;;
+      warn) warn_cnt=$(( warn_cnt + 1 )) ;;
+      fail) fail_cnt=$(( fail_cnt + 1 )) ;;
+    esac
+    items="${items}${sep}{\"id\":\"${id}\",\"title\":\"${title}\",\"status\":\"${st}\",\"detail\":\"${detail}\"}"
+    sep=","
+  }
+
+  # 1. 内核防倒灌路由 (17500 -> 24500 nop, v4 & v6)
+  local mode p port_ok=0
+  mode=$(mode_get)
+  p=$(agh_pid)
+  [ "$p" != "0" ] && agh_port_up && port_ok=1
+  if [ "$mode" != "auto" ]; then
+    _add_item "uid0_route" "AGH 防倒灌路由" "warn" "当前为只读观测模式，未注入 17500/24500"
+  elif ! ip_is_iproute2; then
+    _add_item "uid0_route" "AGH 防倒灌路由" "fail" "ip 非 iproute2，无法维护策略路由"
+  elif "$IP_BIN" rule show 2>/dev/null | grep -q "^24500:.*nop" && \
+       "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" && \
+       ! "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && \
+       "$IP_BIN" -6 rule show 2>/dev/null | grep -q "^24500:.*nop" && \
+       "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" && \
+       ! "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*unresolved"; then
+    _add_item "uid0_route" "AGH 防倒灌路由" "ok" "v4/v6 17500→24500 nop 常驻且无 unresolved"
+  else
+    _add_item "uid0_route" "AGH 防倒灌路由" "fail" "17500/24500 缺失或出现 unresolved 倒灌风险"
+  fi
+
+  # 2. 53 端口劫持与 tun+/NetCheck 豁免
+  local h_on=0 tb=0 nc_ok=1 uids uid
+  iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null && h_on=1
+  iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null && tb=1
+  uids=$(grep -E 'com\.google\.android\.captiveportallogin |com\.google\.android\.networkstack ' /data/system/packages.list 2>/dev/null | cut -d' ' -f2)
+  [ -z "$uids" ] && uids="10173 1073"
+  for uid in $uids; do
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    iptables -w -t nat -C "$AGH_CHAIN" -m owner --uid-owner "$uid" -j RETURN 2>/dev/null || nc_ok=0
+  done
+  if [ "$port_ok" = "0" ] && [ "$h_on" = "1" ]; then
+    _add_item "tun_bypass" "53 端口劫持与豁免" "fail" "AGH 已离线但劫持链仍挂载(会导致全机断网)"
+  elif [ "$port_ok" = "0" ]; then
+    _add_item "tun_bypass" "53 端口劫持与豁免" "warn" "AGH 未运行，当前直通无劫持"
+  elif [ "$h_on" = "1" ] && [ "$tb" = "1" ] && [ "$nc_ok" = "1" ]; then
+    _add_item "tun_bypass" "53 端口劫持与豁免" "ok" "已挂载且顶部含 tun+ 与 NetCheck 豁免"
+  else
+    _add_item "tun_bypass" "53 端口劫持与豁免" "fail" "劫持=${h_on} tun豁免=${tb} NetCheck=${nc_ok}"
+  fi
+
+  # 3. 双 inotifyd 监听器（含新版 aghctl 双路径）
+  local agh_in=0 cl_in=0
+  pgrep -f "on_agh.sh" >/dev/null 2>&1 && agh_in=1
+  pgrep -f "on_clash.sh" >/dev/null 2>&1 && cl_in=1
+  if [ "$agh_in" = "1" ] && [ "$cl_in" = "1" ]; then
+    _add_item "listeners" "双 inotifyd 自动联动" "ok" "AGH(双路径) 与 Clash 监听器均在线"
+  else
+    _add_item "listeners" "双 inotifyd 自动联动" "fail" "监听器缺失 (AGH=${agh_in}, Clash=${cl_in})"
+  fi
+
+  # 4. AGH 上游模式与 Android 16 3s 红线对齐
+  local up_res up_st="" up_dt=""
+  up_res=$(agh_yaml_audit_upstream)
+  IFS='|' read -r up_st up_dt <<EOF
+$up_res
+EOF
+  _add_item "agh_upstream" "AGH 上游防僵死 (3s红线)" "${up_st:-skip}" "${up_dt:-$up_res}"
+
+  # 5. AGH B站接口白名单防误拦
+  agh_yaml_bili_ok
+  local brc=$?
+  if [ "$brc" = "0" ]; then
+    _add_item "agh_bili" "B站业务接口白名单" "ok" "已放行 interface.bilibili.com"
+  elif [ "$brc" = "2" ]; then
+    _add_item "agh_bili" "B站业务接口白名单" "skip" "未检测到 AdGuardHome.yaml"
+  else
+    _add_item "agh_bili" "B站业务接口白名单" "warn" "未放行 interface.bilibili.com (可能被列表误拦)"
+  fi
+
+  # 6. Clash 串联补丁与防漂移（sniffer override-destination=false + geosite:cn + 无被墙DoH）
+  if [ "$(integ_get)" != "on" ]; then
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "warn" "串联补丁未开启"
+  elif ! active_profile; then
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "skip" "未检测到激活的 Clash 订阅"
+  elif is_profile_patched; then
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "ok" "sniffer(无篡改)+geosite:cn+无被墙DoH 全部合规"
+  else
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "订阅/override.json 存在漂移或旧版规则"
+  fi
+
+  # 7. Clash 内存配置是否过期（磁盘已补丁但运行中 Clash 未重启）
+  if vpn_up; then
+    if clash_is_stale; then
+      need_clash=1
+      _add_item "clash_reload" "Clash 内存配置同步" "warn" "磁盘配置新于运行中进程，需手动关开一次 Clash 生效"
+    else
+      _add_item "clash_reload" "Clash 内存配置同步" "ok" "运行中 Clash 已加载最新配置"
+    fi
+  else
+    _add_item "clash_reload" "Clash 内存配置同步" "ok" "Clash 未运行，下次开启即加载最新配置"
+  fi
+
+  # 8. Android netd DNS 评分健康度
+  local nd_res nd_st="" nd_dt=""
+  nd_res=$(netd_audit)
+  IFS='|' read -r nd_st nd_dt <<EOF
+$nd_res
+EOF
+  _add_item "netd_health" "Android netd DNS 状态" "${nd_st:-skip}" "${nd_dt:-$nd_res}"
+
+  # 9. KernelSU 模块 update 锁定标记
+  if [ -f "$MODDIR/update" ]; then
+    _add_item "ksu_update" "KernelSU 模块状态" "fail" "残留 update 标记会锁定管理器开关与按钮"
+  else
+    _add_item "ksu_update" "KernelSU 模块状态" "ok" "无 update 锁定残留"
+  fi
+
+  printf '{"ok":%d,"warn":%d,"fail":%d,"need_clash_restart":%d,"items":[%s]}\n' \
+    "$ok_cnt" "$warn_cnt" "$fail_cnt" "$need_clash" "$items"
+}
+
+do_repair() {
+  local fixed="" sep="" agh_need_restart=0 need_clash=0 fixed_cnt=0
+  _add_fix() {
+    fixed="${fixed}${sep}\"$1\""
+    sep=","
+    fixed_cnt=$(( fixed_cnt + 1 ))
+  }
+
+  # 1. 清理无待合并目录的残留 update 标记
+  if [ -f "$MODDIR/update" ] && [ ! -d "/data/adb/modules_update/rmg_netguard" ]; then
+    rm -f "$MODDIR/update" 2>/dev/null && _add_fix "已清理残留 update 锁定标记"
+  fi
+
+  # 2. 若当前为 observe，提醒保持模式；auto 模式下修复 17500/24500 路由 + 僵死 tun0 连接
+  if [ "$(mode_get)" = "auto" ]; then
+    if ip_is_iproute2; then
+      local r_ok=1
+      "$IP_BIN" rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
+      "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
+      "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
+      "$IP_BIN" -6 rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
+      "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
+      "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
+      if [ "$r_ok" = "0" ]; then
+        ensure_agh_direct_route && _add_fix "已重建 v4/v6 17500→24500 防倒灌路由"
+      fi
+    fi
+  fi
+
+  # 3. 检查并修复 AGH AdGuardHome.yaml（纯 UDP 并行 1.2s + B站 interface.bilibili.com 放行）
+  if [ -r "$AGH_YAML" ]; then
+    local up_res up_st="" up_dt="" brc=0
+    up_res=$(agh_yaml_audit_upstream)
+    IFS='|' read -r up_st up_dt <<EOF
+$up_res
+EOF
+    agh_yaml_bili_ok; brc=$?
+    if [ "$up_st" != "ok" ] || [ "$brc" != "0" ]; then
+      agh_yaml_repair
+      local yrc=$?
+      if [ "$yrc" = "0" ]; then
+        agh_need_restart=1
+        _add_fix "已修正 AGH 为纯UDP并行(1.2s)并放行B站接口"
+      fi
+    fi
+  fi
+
+  # 4. 若 AGH 配置被修改且 AGH 正在运行，安全重启 AGH 使配置立即生效
+  if [ "$agh_need_restart" = "1" ] && [ "$(agh_pid)" != "0" ]; then
+    if agh_restart_safe; then
+      _add_fix "已重启 AGH 使新上游与白名单生效"
+    else
+      _add_fix "AGH 重启超时，请检查 AGH 模块状态"
+    fi
+  fi
+
+  # 5. 修复 53 端口劫持链（在线补全 tun+ 与 NetCheck；离线摘除残留劫持防断网）
+  local p port_ok=0
+  p=$(agh_pid)
+  [ "$p" != "0" ] && agh_port_up && port_ok=1
+  if [ "$port_ok" = "1" ]; then
+    local need_ipt=0
+    iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || need_ipt=1
+    iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null || need_ipt=1
+    ensure_tun_bypass
+    if ! iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null && [ "$(mode_get)" = "auto" ]; then
+      iptables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN" 2>/dev/null
+    fi
+    [ "$need_ipt" = "1" ] && _add_fix "已补全 53 端口劫持与 tun+/NetCheck 豁免"
+  else
+    if iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; then
+      do_detach >/dev/null
+      _add_fix "AGH 离线，已自动摘除残留劫持链防止断网"
+    fi
+  fi
+
+  # 6. 自愈双 inotifyd 监听器
+  local need_in=0
+  pgrep -f "on_agh.sh" >/dev/null 2>&1 || need_in=1
+  pgrep -f "on_clash.sh" >/dev/null 2>&1 || need_in=1
+  if [ "$need_in" = "1" ] && [ "$(mode_get)" = "auto" ]; then
+    ensure_listeners
+    _add_fix "已恢复双 inotifyd 自动联动监听器"
+  fi
+
+  # 7. 修复 Clash 串联补丁（sniffer override-destination=false + geosite:cn + override.json 去被墙DoH）
+  if [ "$(integ_get)" = "on" ] && active_profile; then
+    if [ "$port_ok" = "1" ] && { [ -f "$FLAG_FB" ] || ! is_profile_patched; }; then
+      if patch_clash "$NS5591"; then
+        rm -f "$FLAG_FB" 2>/dev/null
+        [ "$PATCH_CHANGED" = "1" ] && _add_fix "已重新注入 Clash 串联与防死锁补丁"
+      fi
+    elif [ "$port_ok" = "0" ] && [ ! -f "$FLAG_FB" ]; then
+      if patch_clash "223.5.5.5"; then
+        touch "$FLAG_FB" 2>/dev/null
+        _add_fix "AGH 离线，已切换 Clash 至 223.5.5.5 熔断兜底"
+      fi
+    fi
+  fi
+
+  # 8. 检测运行中的 Clash 是否需要手动开关一次以重载内存配置
+  if clash_is_stale; then
+    need_clash=1
+  fi
+
+  log_ev "REPAIR" "one-click repair finished (fixed=$fixed_cnt, need_clash_restart=$need_clash)"
+  printf '{"fixed_cnt":%d,"need_clash_restart":%d,"fixed":[%s]}\n' "$fixed_cnt" "$need_clash" "$fixed"
+}
+
 do_status() {
   # 纯只读观测：绝不复活已停用/已禁用(disable)的服务或改写内核规则
-  local p port_ok=0 v_up=0 h_on=0 tun_bypass=0 uid0_route=0 patched="no"
+  local p port_ok=0 v_up=0 h_on=0 tun_bypass=0 uid0_route=0 patched="no" c_stale=0
   p=$(agh_pid)
   [ "$p" != "0" ] && agh_port_up && port_ok=1
   vpn_up && v_up=1
@@ -839,14 +1295,15 @@ do_status() {
     uid0_route=1
   fi
   if is_profile_patched; then patched="yes"; fi
-  local ver="v3.2.6"
+  if clash_is_stale; then c_stale=1; fi
+  local ver="v3.3.0"
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
     [ -n "$pv" ] && ver="$pv"
   fi
-  printf '{"version":"%s","mode":"%s","vpn":%d,"vpn_if":"%s","hijack":%d,"tun_bypass":%d,"uid0_route":%d,"agh_pid":%s,"agh_port":%d,"integ":"%s","patched":"%s","fallback":%d}\n' \
-    "$ver" "$(mode_get)" "$v_up" "$VPN_IF" "$h_on" "$tun_bypass" "$uid0_route" "$p" "$port_ok" "$(integ_get)" "$patched" "$([ -f "$FLAG_FB" ] && echo 1 || echo 0)"
+  printf '{"version":"%s","mode":"%s","vpn":%d,"vpn_if":"%s","hijack":%d,"tun_bypass":%d,"uid0_route":%d,"agh_pid":%s,"agh_port":%d,"integ":"%s","patched":"%s","fallback":%d,"clash_stale":%d}\n' \
+    "$ver" "$(mode_get)" "$v_up" "$VPN_IF" "$h_on" "$tun_bypass" "$uid0_route" "$p" "$port_ok" "$(integ_get)" "$patched" "$([ -f "$FLAG_FB" ] && echo 1 || echo 0)" "$c_stale"
 }
 
 do_integ_on() {
@@ -880,6 +1337,8 @@ case "$1" in
   sync_rules|on_agh_change|on_clash_change) with_lock sync_all ;;
   refresh_clash_watch) with_lock refresh_clash_watch ;;
   status)     do_status ;;
+  doctor)     do_doctor ;;
+  repair)     with_lock do_repair ;;
   stop)       with_lock do_stop ;;
   detach)     with_lock do_detach ;;
   attach)     with_lock do_attach ;;
@@ -888,5 +1347,5 @@ case "$1" in
   integ_on)   with_lock do_integ_on ;;
   integ_off)  with_lock do_integ_off ;;
   log)        tail -n 30 "$LOG_FILE" 2>/dev/null ;;
-  *)          echo "Usage: netguard.sh {sync_rules|refresh_clash_watch|status|stop|detach|attach|mode_auto|mode_obs|integ_on|integ_off|log}"; exit 1 ;;
+  *)          echo "Usage: netguard.sh {sync_rules|refresh_clash_watch|status|doctor|repair|stop|detach|attach|mode_auto|mode_obs|integ_on|integ_off|log}"; exit 1 ;;
 esac
