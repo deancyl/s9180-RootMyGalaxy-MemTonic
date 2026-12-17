@@ -894,15 +894,29 @@ agh_yaml_audit_upstream() {
   ' "$AGH_YAML" 2>/dev/null
 }
 
-agh_yaml_bili_ok() {
-  [ -r "$AGH_YAML" ] || return 2
+agh_yaml_whitelist_audit() {
+  [ -r "$AGH_YAML" ] || { echo "skip|未检测到 AdGuardHome.yaml"; return 0; }
   awk '
-    BEGIN { in_ur=0; ok=0 }
-    /^user_rules:[[:space:]]*\[/ { if ($0 ~ /@@\|\|interface\.bilibili\.com\^/) ok=1; next }
+    BEGIN { in_ur=0; has_bili=0; has_mtalk=0 }
+    /^user_rules:[[:space:]]*\[/ {
+      if ($0 ~ /@@\|\|interface\.bilibili\.com\^/) has_bili=1
+      if ($0 ~ /@@\|\|mtalk\.google\.com\^/) has_mtalk=1
+      next
+    }
     /^user_rules:[[:space:]]*(#.*)?$/ { in_ur=1; next }
     /^[A-Za-z0-9_-]+:/ { in_ur=0 }
-    in_ur && /@@\|\|interface\.bilibili\.com\^/ { ok=1 }
-    END { exit (ok ? 0 : 1) }
+    in_ur && /@@\|\|interface\.bilibili\.com\^/ { has_bili=1 }
+    in_ur && /@@\|\|mtalk\.google\.com\^/ { has_mtalk=1 }
+    END {
+      if (has_bili && has_mtalk) {
+        print "ok|已放行 interface.bilibili.com 与 mtalk.google.com"
+      } else {
+        miss=""
+        if (!has_bili) miss="interface.bilibili.com"
+        if (!has_mtalk) miss=(miss=="" ? "mtalk.google.com" : miss "、mtalk.google.com")
+        printf "warn|未放行 %s (可能被广告列表误拦)\n", miss
+      }
+    }
   ' "$AGH_YAML" 2>/dev/null
 }
 
@@ -911,7 +925,7 @@ agh_yaml_repair() {
   local tmp="$RUN/.agh.yaml.tmp.$$"
   awk '
     BEGIN {
-      in_dns=0; st=""; in_ur=0; seen_ur=0; seen_bili=0
+      in_dns=0; st=""; in_ur=0; seen_ur=0; seen_bili=0; seen_mtalk=0
       seen_mode=0; seen_to=0; seen_up=0; seen_fb=0; dns_ind="  "
     }
     function emit_dns_missing() {
@@ -931,10 +945,16 @@ agh_yaml_repair() {
         seen_fb=1
       }
     }
-    function emit_bili_rule() {
-      if (in_ur && !seen_bili) {
-        print "  - '\''@@||interface.bilibili.com^'\''"
-        seen_bili=1
+    function emit_wl_rules() {
+      if (in_ur) {
+        if (!seen_bili) {
+          print "  - '\''@@||interface.bilibili.com^'\''"
+          seen_bili=1
+        }
+        if (!seen_mtalk) {
+          print "  - '\''@@||mtalk.google.com^'\''"
+          seen_mtalk=1
+        }
       }
     }
     st == "skip_list" {
@@ -943,12 +963,13 @@ agh_yaml_repair() {
       st=""
     }
     /^dns:[[:space:]]*(#.*)?$/ {
-      emit_bili_rule(); in_ur=0; in_dns=1; print; next
+      emit_wl_rules(); in_ur=0; in_dns=1; print; next
     }
     /^user_rules:[[:space:]]*\[\][[:space:]]*(#.*)?$/ {
-      emit_dns_missing(); in_dns=0; in_ur=0; seen_ur=1; seen_bili=1
+      emit_dns_missing(); in_dns=0; in_ur=0; seen_ur=1; seen_bili=1; seen_mtalk=1
       print "user_rules:"
       print "  - '\''@@||interface.bilibili.com^'\''"
+      print "  - '\''@@||mtalk.google.com^'\''"
       next
     }
     /^user_rules:[[:space:]]*(#.*)?$/ {
@@ -956,7 +977,7 @@ agh_yaml_repair() {
     }
     /^[A-Za-z0-9_-]+:/ {
       emit_dns_missing(); in_dns=0
-      emit_bili_rule(); in_ur=0
+      emit_wl_rules(); in_ur=0
     }
     in_dns && /^[[:space:]]+[A-Za-z0-9_-]+:/ {
       match($0, /^[[:space:]]*/); dns_ind=substr($0, 1, RLENGTH)
@@ -986,13 +1007,17 @@ agh_yaml_repair() {
     in_ur && /@@\|\|interface\.bilibili\.com\^/ {
       seen_bili=1
     }
+    in_ur && /@@\|\|mtalk\.google\.com\^/ {
+      seen_mtalk=1
+    }
     { print }
     END {
       emit_dns_missing()
-      emit_bili_rule()
+      emit_wl_rules()
       if (!seen_ur) {
         print "user_rules:"
         print "  - '\''@@||interface.bilibili.com^'\''"
+        print "  - '\''@@||mtalk.google.com^'\''"
       }
     }
   ' "$AGH_YAML" > "$tmp" 2>/dev/null
@@ -1041,6 +1066,41 @@ netd_audit() {
     return 0
   fi
   echo "ok|系统 DNS 评分正常，无 BROKEN"
+}
+
+fcm_audit() {
+  local bad_v6=0 sock="" gms_lim=""
+  if ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+    bad_v6=$(ip6tables -w -t filter -S "$AGH_BLOCK6" 2>/dev/null | awk '
+      /^-A / && /-j (REJECT|DROP)/ && !/--dport 53([[:space:]]|$)/ { c++ }
+      END { print c+0 }
+    ')
+  fi
+  if [ "${bad_v6:-0}" -gt 0 ]; then
+    echo "fail|ip6tables ${AGH_BLOCK6} 含 ${bad_v6} 条非53端口拦截规则(可能误伤FCM)"
+    return 0
+  fi
+  sock=$(ss -tnp 2>/dev/null | awk '/^ESTAB/ && /:(5228|5229|5230)[[:space:]]/ && /gms/ { print $5; exit }')
+  gms_lim=$(dumpsys alarm 2>/dev/null | awk '
+    /<GmsAlarmManager>/ { f=1; next }
+    f && /isGmsNetWorkLimt/ {
+      if ($0 ~ /true/) print "1"; else print "0"
+      exit
+    }
+    f && /<[^>]+>/ { exit }
+  ')
+  if [ -n "$sock" ]; then
+    local fam="IPv4"
+    case "$sock" in
+      \[*::ffff:*) fam="IPv4" ;;
+      \[*:*) fam="IPv6" ;;
+    esac
+    echo "ok|GMS ${fam} 已直连 (${sock}), ip6tables 严守53端口边界"
+  elif [ "$gms_lim" = "1" ]; then
+    echo "warn|三星 GmsAlarmManager 正在限制 GMS 联网且 5228 未连接"
+  else
+    echo "warn|未检测到 GMS 5228 长连接(可能刚切网/待重连), ip6tables 边界正常"
+  fi
 }
 
 do_doctor() {
@@ -1116,16 +1176,13 @@ $up_res
 EOF
   _add_item "agh_upstream" "AGH 上游防僵死 (3s红线)" "${up_st:-skip}" "${up_dt:-$up_res}"
 
-  # 5. AGH B站接口白名单防误拦
-  agh_yaml_bili_ok
-  local brc=$?
-  if [ "$brc" = "0" ]; then
-    _add_item "agh_bili" "B站业务接口白名单" "ok" "已放行 interface.bilibili.com"
-  elif [ "$brc" = "2" ]; then
-    _add_item "agh_bili" "B站业务接口白名单" "skip" "未检测到 AdGuardHome.yaml"
-  else
-    _add_item "agh_bili" "B站业务接口白名单" "warn" "未放行 interface.bilibili.com (可能被列表误拦)"
-  fi
+  # 5. AGH 关键白名单防误拦（B站接口 + Google FCM mtalk）
+  local wl_res wl_st="" wl_dt=""
+  wl_res=$(agh_yaml_whitelist_audit)
+  IFS='|' read -r wl_st wl_dt <<EOF
+$wl_res
+EOF
+  _add_item "agh_whitelist" "AGH 关键白名单 (B站/FCM)" "${wl_st:-skip}" "${wl_dt:-$wl_res}"
 
   # 6. Clash 串联补丁与防漂移（sniffer override-destination=false + geosite:cn + 无被墙DoH）
   if [ "$(integ_get)" != "on" ]; then
@@ -1165,6 +1222,14 @@ EOF
     _add_item "ksu_update" "KernelSU 模块状态" "ok" "无 update 锁定残留"
   fi
 
+  # 10. FCM 5228 直连与 ip6tables 边界（纯只读按需探针，零后台开销）
+  local fcm_res fcm_st="" fcm_dt=""
+  fcm_res=$(fcm_audit)
+  IFS='|' read -r fcm_st fcm_dt <<EOF
+$fcm_res
+EOF
+  _add_item "fcm_health" "FCM 5228 直连与 IPv6 边界" "${fcm_st:-skip}" "${fcm_dt:-$fcm_res}"
+
   printf '{"ok":%d,"warn":%d,"fail":%d,"need_clash_restart":%d,"items":[%s]}\n' \
     "$ok_cnt" "$warn_cnt" "$fail_cnt" "$need_clash" "$items"
 }
@@ -1198,20 +1263,23 @@ do_repair() {
     fi
   fi
 
-  # 3. 检查并修复 AGH AdGuardHome.yaml（纯 UDP 并行 1.2s + B站 interface.bilibili.com 放行）
+  # 3. 检查并修复 AGH AdGuardHome.yaml（纯 UDP 并行 1.2s + B站/FCM 关键白名单放行）
   if [ -r "$AGH_YAML" ]; then
-    local up_res up_st="" up_dt="" brc=0
+    local up_res up_st="" up_dt="" wl_res wl_st="" wl_dt=""
     up_res=$(agh_yaml_audit_upstream)
     IFS='|' read -r up_st up_dt <<EOF
 $up_res
 EOF
-    agh_yaml_bili_ok; brc=$?
-    if [ "$up_st" != "ok" ] || [ "$brc" != "0" ]; then
+    wl_res=$(agh_yaml_whitelist_audit)
+    IFS='|' read -r wl_st wl_dt <<EOF
+$wl_res
+EOF
+    if [ "$up_st" != "ok" ] || [ "$wl_st" != "ok" ]; then
       agh_yaml_repair
       local yrc=$?
       if [ "$yrc" = "0" ]; then
         agh_need_restart=1
-        _add_fix "已修正 AGH 为纯UDP并行(1.2s)并放行B站接口"
+        _add_fix "已修正 AGH 纯UDP并行(1.2s)并放行B站/FCM(mtalk)白名单"
       fi
     fi
   fi
@@ -1296,7 +1364,7 @@ do_status() {
   fi
   if is_profile_patched; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.3.0"
+  local ver="v3.3.1"
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)

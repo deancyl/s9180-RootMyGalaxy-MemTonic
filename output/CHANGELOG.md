@@ -2,6 +2,18 @@
 
 ---
 
+## RMG NetGuard v3.3.1 (vc46) — 固化 Google FCM `mtalk.google.com` 白名单与第 10 项只读 FCM/IPv6 边界体检（2026-12-17）
+
+### 新增与加固
+- **AGH 关键白名单护栏升级（`agh_whitelist`）**：将 `AdGuardHome.yaml` 的 `user_rules` 审计与一键修复从单一 B 站接口（`@@||interface.bilibili.com^`）扩展为同时覆盖 Google FCM 推送域名 **`@@||mtalk.google.com^`**，防止第三方广告过滤列表误杀导致无代理 FCM 断连；修复时完整保留用户原有全部自定义规则，且二次运行严格幂等。
+- **新增第 10 项只读体检探针（`fcm_health`：FCM 5228 直连与 IPv6 边界）**：零后台常驻开销，仅在打开 WebUI 或执行 `doctor` 时按需执行：
+  1. 审计 `ip6tables -t filter -S ADGUARD_BLOCK_DNS`，确认所有 `REJECT`/`DROP` 规则严格限定在 `--dport 53` 边界内，绝不误伤 GMS 或 TCP `5228:5230` 出站；
+  2. 探测 GMS 实时 `5228`/`5229`/`5230` 长连接状态（自动识别 IPv6 直连 / IPv4 连接）；
+  3. 检查三星 `GmsAlarmManager` 的 `isGmsNetWorkLimt` 状态，异常时在 WebUI 给出明确提醒。
+- **WebUI 升级至 10 项全栈体检面板**：同步版本号 `v3.3.1` 与 10 项体检展示。
+
+---
+
 ## RMG NetGuard v3.3.0 (vc45) — WebUI 全栈坑点体检（`doctor`）与一键修复（`repair`）（2026-12-16）
 
 ### 新增：将历次全部真实踩坑点固化进 WebUI「9 项全栈体检 + 一键全栈修复」

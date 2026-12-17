@@ -36,7 +36,7 @@ button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.3.0</span></div>
+<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.3.1</span></div>
 <div id="stale_banner" class="alert">⚠️ 检测到磁盘上的 Clash 补丁新于当前运行中的 Clash 进程，请手动关开一次 Clash 以加载最新防断网配置。</div>
 <div class="card">
 <div class="card-hdr"><h2>实时运行拓扑</h2><span id="top_tag"></span></div>
@@ -48,7 +48,7 @@ button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 <div class="row"><span>Clash 串联补丁</span><b id="m5"><span class="badge b-mut">--</span></b></div>
 </div>
 <div class="card">
-<div class="card-hdr"><h2>全栈坑点体检 & 一键修复 (9项)</h2><span id="doc_sum"><span class="badge b-mut">待检</span></span></div>
+<div class="card-hdr"><h2>全栈坑点体检 & 一键修复 (10项)</h2><span id="doc_sum"><span class="badge b-mut">待检</span></span></div>
 <div class="grid" style="margin-bottom:6px">
 <button id="b_fix" class="btn-fix" onclick="actRepair()">一键全栈修复</button>
 <button id="b_doc" class="btn-ac" onclick="loadDoctor()">重新体检</button>
@@ -122,7 +122,7 @@ try{var s=parseLastJson(o);render(s);log('已刷新 (PID '+s.agh_pid+', mode='+s
 }
 function loadDoctor(cb){
 if(busy&&!cb)return;
-var own=!cb;if(own){busy=true;setB(true);log('正在执行全栈 9 项坑点体检…');}
+var own=!cb;if(own){busy=true;setB(true);log('正在执行全栈 10 项坑点体检…');}
 execCmd(SCRIPT+'doctor',function(r,o,e){
 if(own){busy=false;setB(false);}
 if(r!==0){$('doc_sum').innerHTML='<span class="badge b-risk">体检失败</span>';log('体检失败: '+(e||o));if(cb)cb();return;}
@@ -135,7 +135,7 @@ if(busy)return;busy=true;setB(true);
 loadStatus(function(){loadDoctor(function(){busy=false;setB(false);});});
 }
 function actRepair(){
-if(busy)return;busy=true;setB(true);log('正在执行一键全栈修复（含路由/劫持/监听器/AGH上游/B站白名单/Clash补丁）…');
+if(busy)return;busy=true;setB(true);log('正在执行一键全栈修复（含路由/劫持/监听器/AGH上游与B站·FCM白名单/Clash补丁）…');
 execCmd(SCRIPT+'repair',function(r,o,e){
 if(r!==0){busy=false;setB(false);log('一键修复失败: '+(e||o));return;}
 try{
