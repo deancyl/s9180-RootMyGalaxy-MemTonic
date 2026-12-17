@@ -1,3 +1,14 @@
+## [v2.0.11] - 2026-12-17 (versionCode=81, vc81)
+
+### 新增（息屏隐性耗电与“系统外衣冻结真空”只读观测哨兵）
+- **零新增唤醒、纯只读观测（不杀进程 / 不冻结 / 不发系统通知）**：在 `memtonic.sh` 新增 `idle_drain_sentinel()`，搭车现有息屏 300s 主循环（亮屏 0-fork 直接跳过并清空基线，防亮屏负载污染）：
+  1. **息屏后台空转哨兵（`warn=idle_cpu_spin`）**：连续息屏 ≥5 分钟建基线，之后连续 2 轮 300s 采样（≥10 分钟）检出非前台（`oom_score_adj > 200`）、未冻结（`! is_frozen_pid`）且单核平均 CPU ≥15% 的后台应用进程时记录告警至 `$RUN/idle_spin.flag` 与 `memtonic.log`。
+  2. **三星 + NoActive「系统外衣冻结真空」自动定性（`classify_freeze_vacuum`）**：仅在命中空转告警时低频调用，优先查询 `pm freezer query 0#<pkg>`（回落 `dumpsys package`），精准标注 `sys_exempt`（预装在 `/product` / `/system_ext` 被 NoActive 默认豁免的冻结真空）。
+  3. **息屏高频 GPS 定位哨兵（`warn=idle_gps_hold`）**：息屏 ≥5 分钟起，连续 2 轮 300s 采样在 `dumpsys location`（单次实测 ~74ms）检出后台 `HIGH_ACCURACY` 或高频 GPS 注册时记录至 `$RUN/idle_gps.flag` 与 `memtonic.log`。
+- **WebUI 双入口展示（`webroot/index.html`）**：
+  - 状态概览区新增「息屏隐性耗电」状态行（`#st_idle_drain`），24h 内无异常显示绿色胶囊，有检出时标橙直显元凶包名；
+  - 首屏结构化告警区新增独立 `idle_spin` / `idle_gps` 双卡片（互不覆盖，24h 有效，超 24h 自动降级进技术细节），命中 `sys_exempt` 时直接给出 NoActive `MasterConfig.json (userAppSet)` + `AdvanceConfig.json (fcmAppSet)` 治理指引，并附带 `ⓘ` 原理说明。
+
 ## [v2.0.10] - 2026-12-09 (versionCode=80, vc80)
 
 ### 方案 B1：UFS 闪存护航 0-fork 稳态快路径 + 软重启即刻重锁 + 主循环零唤醒防跨日重填

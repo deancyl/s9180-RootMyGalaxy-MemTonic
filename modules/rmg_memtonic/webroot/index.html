@@ -206,6 +206,7 @@
     <div class="foldhint">保护与状态细节与 8 类保护计数 <button type="button" class="ib" data-info="crisis">i</button></div>
     <div class="kvrow"><span class="k">全域相机护航</span><b id="st_camera_guard" class="mono">--</b></div>
     <div class="kvrow"><span class="k">电池温度 / SIOP</span><b id="st_thermal" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">息屏隐性耗电</span><b id="st_idle_drain" class="mono">--</b></div>
     <div class="kvrow"><span class="k">UFS 闪存护航 (RAM Plus)</span><b id="st_zram_wbl" class="mono">--</b></div>
     <div class="kvrow"><span class="k">高通 PerfHAL 请求池</span><b id="st_perfhal" class="mono">--</b></div>
     <div class="kvrow"><span class="k">Wi-Fi 诊断日志静音</span><b id="st_cnss_diag" class="mono">--</b></div>
@@ -438,6 +439,8 @@
     'btn-cnss-diag': {t:'Wi-Fi 诊断日志静音 (vendor.cnss_diag)', b:'三星/高通机型上的 vendor.cnss_diag 是独立的 oneshot 调试日志写入服务（与负责 Wi-Fi 硬件的 cnss-daemon 分离），在 Wi-Fi/蓝牙共存场景下可能持续狂写 /data/vendor/log/wifi/ 并消耗后台 CPU。\n默认停用该调试服务以降低发热和闪存擦写；不修改系统分区，点击可随时一键恢复原厂运行，暂停或卸载模块时也会自动执行 start vendor.cnss_diag 复原。'},
     'btn-zram-wbl': {t:'UFS 闪存护航 (RAM Plus 回写限流)', b:'实机监测显示三星 8GB RAM Plus 默认日配额高达 ~50GB/天，11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 回写，且 PerProcessNandswap 会反复激活 UFS WriteBooster 加速颗粒磨损。\n本开关不改系统分区、不动 zram 容量与压缩算法（12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作），仅运行时将 /sys/block/zram0/writeback_limit 置 0 暂停闪存冲刷，并每小时防跨日重填。\n点击可随时一键恢复原厂配额（持久化在 run/zram_wbl.keep），暂停保护或卸载模块也会自动复原。'},
     'alert-thermal': {t:'机身温控过热护航', b:'检测到电池温度 >=42.0°C 或三星 SIOP 已激活热限流。模块已自动跳过息屏内存压实防蓄热，并抓拍当前最高 CPU 占用进程。\n模块绝不会强杀应用或绕过三星充电保护；若充电变慢或充不进，请先关闭提示的高耗应用并降温至 38°C 以下。'},
+    'alert-idle-spin': {t:'息屏后台空转与冻结真空', b:'息屏连续 >=10 分钟检出非前台（oom_score_adj > 200）、未冻结的后台进程持续占用单核 CPU >=15%。这类低温空转不会触发温控告警，却是常见待机掉电元凶。\n若定性为「系统外衣冻结真空 (sys_exempt)」，说明该应用预装在 /product 或 /system_ext 且被 NoActive 默认豁免；可按需将其加入 NoActive 的 MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet) 实现冻结+推送解冻闭环。\n本模块只做只读记录与展示，绝不强杀或越界冻结。'},
+    'alert-idle-gps': {t:'息屏高频 GPS 定位告警', b:'息屏连续 >=10 分钟检出后台应用持续持有 HIGH_ACCURACY 或高频 GPS 注册。这不仅会持续唤醒 GPS 芯片耗电，还会连锁唤醒其他应用的 PASSIVE（被动）位置监听器。\n建议在系统设置中将该应用的定位权限改为「仅使用期间允许」；本模块只做只读告警，绝不修改权限或强杀应用。'},
     'btn-perfhal': {t:'平滑重建 PerfHAL 请求池', b:'高通 perf-hal-2-3 长期运行后可能出现 Perflock 请求池耗尽，导致系统提频失效。\n默认在锁屏后 5 秒内自动无感重建；若当前连续亮屏暂不便锁屏，可点此手动触发一次 stop/start perf-hal-2-3。拍照、录像或通话期间请勿手动点击。'},
     'alert-perfhal': {t:'PerfHAL 请求池已耗尽', b:'高通 ANDR-PERF-MPCTL 持续报 Perflock Submit request limit reached，三星与系统交互提频均已失效。\n按电源键锁屏 5～10 秒即可触发自动无感重建；若暂不便锁屏，也可展开「更多操作」点击「平滑重建 PerfHAL 请求池」。'},
     'btn-refresh': {t:'「刷新」会做什么', b:'立刻重新读取一次状态，不改变任何设置、不动保护进程、不重启任何东西。'},
@@ -904,12 +907,12 @@
       // UI-R3: 每个 flag 附带 mtime（stat -c %Y），前端据此判断时效——11-06 的
       // boot_context.flag 一直存在，旧实现「存在即告警」会让历史提示永久挂在首屏。
       var snapCmd = 'ls -t ' + BASE + '/run/blackbox-*.log 2>/dev/null | head -5; echo ---; for f in $(ls -t ' + BASE + '/run/incident-*.log 2>/dev/null | head -5); do echo "${f##*/} | $(head -n 1 $f 2>/dev/null)"; done; '
-        + 'for _nf in soft_reboot_advised boot_context rollback_warn paging_storm rss_warn reboot_suppressed thermal_alert; do echo ---; _f=' + BASE + '/run/$_nf.flag; [ -f "$_f" ] && { cat "$_f"; echo; echo "_mtime=$(stat -c %Y "$_f" 2>/dev/null)"; }; done';
+        + 'for _nf in soft_reboot_advised boot_context rollback_warn paging_storm rss_warn reboot_suppressed thermal_alert idle_spin idle_gps; do echo ---; _f=' + BASE + '/run/$_nf.flag; [ -f "$_f" ] && { cat "$_f"; echo; echo "_mtime=$(stat -c %Y "$_f" 2>/dev/null)"; }; done';
       var r2 = await execCmd(snapCmd + stateCmd, 15000);
       var parts = (r2.stdout || '').split('---');
       // P2 审查修复：第二次 exec 失败/分段异常不再静默降级（原实现会让状态区显示 -- 却无任何提示）
-      if (r2.errno !== 0 || !r2.stdout || parts.length < 12){
-        showErr('状态明细读取不完整（errno=' + r2.errno + '，分段 ' + parts.length + '/12）：部分数字会显示 --，上面的主状态仍有效，点「刷新」再试一次。');
+      if (r2.errno !== 0 || !r2.stdout || parts.length < 14){
+        showErr('状态明细读取不完整（errno=' + r2.errno + '，分段 ' + parts.length + '/14）：部分数字会显示 --，上面的主状态仍有效，点「刷新」再试一次。');
       } else {
         showErr('');
       }
@@ -918,6 +921,7 @@
       // UI-R3: flag 带 mtime —— 解析出内容与"多久以前"，用于时效判定
       var _fa = parseFlag(parts[2]), _fb = parseFlag(parts[3]), _fr = parseFlag(parts[4]);
       var _fp = parseFlag(parts[5]), _fs = parseFlag(parts[6]), _fu = parseFlag(parts[7]), _ft = parseFlag(parts[8]);
+      var _fis = parseFlag(parts[9]), _fig = parseFlag(parts[10]);
       var adv = _fa.body, advAge = _fa.age;
       var bootc = _fb.body, bootAge = _fb.age;
       var rollw = _fr.body, rollAge = _fr.age;
@@ -925,9 +929,11 @@
       var rsswarn = _fs.body, rssAge = _fs.age;
       var suppr = _fu.body, supprAge = _fu.age;
       var thflag = _ft.body, thAge = _ft.age;
-      var st = parseKv(parts[9] || '');
-      var cr = parseKv(parts[10] || '');
-      var rb = parseKv(parts[11] || '');
+      var ispin = _fis.body, ispinAge = _fis.age;
+      var igps = _fig.body, igpsAge = _fig.age;
+      var st = parseKv(parts[11] || '');
+      var cr = parseKv(parts[12] || '');
+      var rb = parseKv(parts[13] || '');
 
       // P0-2: 版本 / 双守护 / root / FR-RN1 旁路 / rollback enabling
       set('st_ver', st.ver || '--');
@@ -970,6 +976,41 @@
           desc:'（' + agoText(thAge) + '）SIOP=' + escapeHtml(thkv.siop || '?') + '% · 最高 CPU：' + escapeHtml(thkv.top_pkg || '未知') + '（' + escapeHtml(thkv.top_pct || '0') + '%）；已自动避让息屏内存压实。',
           action:'若充电受限，请暂停该高耗应用并降温', info:'alert-thermal', raw:thflag});
       } else _stale('温控告警', thflag, thAge);
+      var idFreshSpin = !!(ispin && isFresh(ispinAge, STALE_SEC));
+      var idFreshGps = !!(igps && isFresh(igpsAge, STALE_SEC));
+      var idEl = document.getElementById('st_idle_drain');
+      var drainBadges = [];
+      if (idFreshSpin) {
+        var skv = parseKv(ispin);
+        var sVac = skv.vacuum || 'unknown';
+        var sVacLabel = (sVac === 'sys_exempt') ? '系统外衣冻结真空（NoActive 默认豁免）'
+          : (sVac === 'user_whitelisted') ? '已在 NoActive 白名单'
+          : (sVac === 'user_unfrozen') ? '用户应用未冻结'
+          : (sVac === 'sys_app') ? '系统应用' : '未冻结后台';
+        var sAct = (sVac === 'sys_exempt' || sVac === 'sys_app')
+          ? '可按需加入 NoActive MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet)'
+          : '检查该应用后台同步/日志设置，或核对冻结策略';
+        alerts.push({level:'warn', icon:'🔋', title:'息屏后台空转告警（' + escapeHtml(skv.pkg || '未知') + ' · CPU ' + escapeHtml(skv.cpu || '?') + '%）',
+          desc:'（' + agoText(ispinAge) + '）持续未冻结空转（连续 ' + escapeHtml(skv.streak || '2') + ' 轮息屏采样）· 定性：' + sVacLabel + '。',
+          action:sAct, info:'alert-idle-spin', raw:ispin});
+        drainBadges.push('空转: ' + escapeHtml(skv.pkg || '?') + '(' + escapeHtml(skv.cpu || '?') + '%)');
+      } else _stale('息屏空转告警', ispin, ispinAge);
+      if (idFreshGps) {
+        var gkv = parseKv(igps);
+        alerts.push({level:'warn', icon:'📍', title:'息屏高频 GPS 定位告警（' + escapeHtml(gkv.pkg || '未知') + '）',
+          desc:'（' + agoText(igpsAge) + '）息屏持续持有高精度 GPS（间隔 ' + escapeHtml(gkv.interval || 'HIGH') + '），可能连锁唤醒被动定位监听器。',
+          action:'建议在系统设置中将该应用定位权限改为「仅使用期间允许」', info:'alert-idle-gps', raw:igps});
+        drainBadges.push('GPS: ' + escapeHtml(gkv.pkg || '?'));
+      } else _stale('息屏高频GPS告警', igps, igpsAge);
+      if (idEl) {
+        var drCnt = int0(kv.drain);
+        if (drainBadges.length) {
+          idEl.innerHTML = '<span class="badge b-warn">' + drainBadges.join(' · ') + '</span>';
+        } else {
+          var drHint = drCnt > 0 ? (' · 本周期历史 ' + drCnt + ' 次') : '';
+          idEl.innerHTML = '<span class="badge b-ok">正常（无空转/高频GPS）' + drHint + '</span>';
+        }
+      }
       if (adv && isFresh(advAge, STALE_SEC)) {
         var at = adviseText(adv);          // P1-3: 按 flag 的 reason= 给出对应解释
         alerts.push({level:'warn', icon:'⚠', title:'建议由你手动重启一次',

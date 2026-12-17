@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.10)
-MT_VERSION="v2.0.10"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.11)
+MT_VERSION="v2.0.11"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -83,6 +83,9 @@ ZRAM_WBL_KEEP_FLAG=$RUN/zram_wbl.keep
 
 THERMAL_FLAG=$RUN/thermal_alert.flag
 THERMAL_NOTIFY_TS=$RUN/thermal_notify.ts
+
+IDLE_SPIN_FLAG=$RUN/idle_spin.flag
+IDLE_GPS_FLAG=$RUN/idle_gps.flag
 
 CHECK_INTERVAL=60
 STORM_WINDOW=180
@@ -531,6 +534,71 @@ capture_thermal_snapshot() {
   incident_cleanup
 }
 
+# v2.0.11: 低频只读定性 —— 仅在息屏空转告警触发时调用，判定是否处于三星/NoActive“系统外衣冻结真空”
+classify_freeze_vacuum() {
+  _cfv_pkg=$1
+  [ -n "$_cfv_pkg" ] || { echo "unknown"; return 0; }
+  _cfv_na=$(pm freezer query "0#${_cfv_pkg}" 2>/dev/null)
+  case "$_cfv_na" in
+    *isSystem:*)
+      _cfv_sys=0; _cfv_ign=0
+      case "$_cfv_na" in *"isSystem: true"*) _cfv_sys=1;; esac
+      case "$_cfv_na" in *"isIgnore: true"*) _cfv_ign=1;; esac
+      if [ "$_cfv_sys" -eq 1 ] && [ "$_cfv_ign" -eq 1 ]; then
+        echo "sys_exempt"
+      elif [ "$_cfv_sys" -eq 0 ] && [ "$_cfv_ign" -eq 0 ]; then
+        echo "user_unfrozen"
+      elif [ "$_cfv_sys" -eq 0 ] && [ "$_cfv_ign" -eq 1 ]; then
+        echo "user_whitelisted"
+      else
+        echo "sys_managed"
+      fi
+      return 0
+      ;;
+  esac
+  _cfv_pf=$(dumpsys package "$_cfv_pkg" 2>/dev/null | grep -m1 'pkgFlags=\[')
+  case "$_cfv_pf" in
+    *SYSTEM*) echo "sys_app" ;;
+    "") echo "unknown" ;;
+    *) echo "user_app" ;;
+  esac
+}
+
+# v2.0.11: 息屏高精度 GPS 活跃注册只读探测（单次 dumpsys location 实测 ~74ms，仅息屏>=5m执行）
+idle_gps_active_culprit() {
+  _ig_lines=$(dumpsys location 2>/dev/null | awk '
+    /^    gps provider:/ { in_gps=1; next }
+    in_gps && /^    [a-z]+ provider:/ { in_gps=0 }
+    in_gps && /Active Registrations:/ { in_reg=1; next }
+    in_gps && in_reg && /^        [A-Za-z]/ { in_reg=0 }
+    in_gps && in_reg && /Request\[/ {
+      if ($0 ~ /HIGH_ACCURACY/ || $0 ~ /\+[0-9]s/ || $0 ~ /\+10s/ || $0 ~ /\+[0-9]+ms/) {
+        pkg=""
+        intv="HIGH"
+        if (match($0, /\/[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+/)) {
+          pkg = substr($0, RSTART+1, RLENGTH-1)
+        }
+        if (match($0, /\+[0-9]+[a-z]+/)) {
+          intv = substr($0, RSTART, RLENGTH)
+        }
+        if (pkg != "") print pkg, intv
+      }
+    }
+  ')
+  [ -n "$_ig_lines" ] || return 0
+  while read -r _ig_pkg _ig_intv; do
+    [ -n "$_ig_pkg" ] || continue
+    case "$_ig_pkg" in
+      android|com.android.location.*|com.qualcomm.location*) continue ;;
+    esac
+    echo "$_ig_pkg ${_ig_intv:-HIGH}"
+    return 0
+  done <<EOF
+$_ig_lines
+EOF
+  return 0
+}
+
 check_rollback_disarm() {
   _rb_enabling=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
   case "$_rb_enabling" in ''|*[!0-9]*) _rb_enabling=0;; esac
@@ -582,12 +650,13 @@ collect_stats() {
     /event=rollback_disarm/ || /warn=staged_rollback/ {rb++}
     /event=crash_detected/ || /act=mem_blackbox/ {cr++}
     /act=perfhal_recycled/ {ph++}
-    END { print cam+0, sh+0, sc+0, st+0, ro+0, cmp+0, rb+0, cr+0, ph+0 }
+    /warn=idle_cpu_spin/ || /warn=idle_gps_hold/ {dr++}
+    END { print cam+0, sh+0, sc+0, st+0, ro+0, cmp+0, rb+0, cr+0, ph+0, dr+0 }
   ' "$LOG" 2>/dev/null)
   set -- $_st_cnt
   _st_cam=${1:-0}; _st_shield=${2:-0}; _st_sc=${3:-0}; _st_storm=${4:-0}
-  _st_rogue=${5:-0}; _st_cmp=${6:-0}; _st_rollback=${7:-0}; _st_crash=${8:-0}; _st_phrec=${9:-0}
-  for _k in _st_cam _st_shield _st_sc _st_storm _st_rogue _st_cmp _st_rollback _st_crash _st_phrec; do
+  _st_rogue=${5:-0}; _st_cmp=${6:-0}; _st_rollback=${7:-0}; _st_crash=${8:-0}; _st_phrec=${9:-0}; _st_drain=${10:-0}
+  for _k in _st_cam _st_shield _st_sc _st_storm _st_rogue _st_cmp _st_rollback _st_crash _st_phrec _st_drain; do
     eval "v=\$$_k"; case "$v" in ''|*[!0-9]*) eval "$_k=0";; esac
   done
   psi_mem_read || P_S10=NA P_F10=NA
@@ -618,7 +687,9 @@ collect_stats() {
   _st_btemp=$(sysfs_int_read /sys/class/power_supply/battery/temp NA)
   _st_bsiop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level NA)
   [ -f "$THERMAL_FLAG" ] && _st_thalert=1 || _st_thalert=0
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert"
+  [ -f "$IDLE_SPIN_FLAG" ] && _st_ispin=1 || _st_ispin=0
+  [ -f "$IDLE_GPS_FLAG" ] && _st_igps=1 || _st_igps=0
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert drain=$_st_drain idle_spin_alert=$_st_ispin idle_gps_alert=$_st_igps"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -929,7 +1000,7 @@ restore_all_on_exit() {
   vm_wmark_restore                  2>/dev/null
   zram_wbl_restore                  2>/dev/null
   rm -rf "$PERFHAL_LOCK" 2>/dev/null
-  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" 2>/dev/null
+  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
   return 0
 }
 

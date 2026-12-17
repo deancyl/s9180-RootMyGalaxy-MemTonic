@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.10（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.11（SM-S9180 内存与异常主守护）
 #
-# v2.0.10 方案 B1：zram_wbl 0-fork 稳态快路径 + 软重启即刻复检 + 搭车现有 60s/300s 主循环（0 新增唤醒）：
-# 1. 保留 12GB 纯内存 zram 压缩池，仅限流 RAM Plus 闪存回写；软重启后 ~15s 内与跨日重填时自动重锁，消除 40 分钟空窗；
-# 2. 维持原厂 vm.watermark_scale_factor=37 / swappiness=145 / page-cluster=0，正式下线水线实验；
-# 3. 只读温控过热护航 + Dropbox signal 35 非致命 HAL 堆栈分流；维持零 drop_caches、零杀进程、零系统分区改动红线。
+# v2.0.11 息屏隐性耗电与“冻结真空”只读观测哨兵（0 新增唤醒、纯 WebUI+日志展示、零强杀）：
+# 1. 搭车息屏 300s 主循环（亮屏 0-fork 跳过），检测持续 >=10min 且单核 CPU >=15% 的后台未冻结空转进程，并自动定性三星/NoActive 系统外衣冻结真空；
+# 2. 同步检测息屏持续 >=10min 的 HIGH_ACCURACY 高频 GPS 定位注册；结果写入独立 flag 供 WebUI 状态行与首屏告警卡片呈现；
+# 3. 保留 v2.0.10 0-fork UFS 闪存护航、温控过热护航、PerfHAL 哨兵及零 drop_caches/零杀进程/零冻结红线。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -206,6 +206,98 @@ thermal_sentinel() {
     [ "$_th_siop" -gt 0 ] && [ "$_th_siop" -lt 100 ] && _siop_hint="，SIOP限流=${_th_siop}%"
     [ "$_th_chg" = "Charging" ] && [ "$_th_cur" -le 100 ] && _siop_hint="${_siop_hint}(充电已受热保护暂停)"
     notify_alert thermal "MemTonic: 机身过热(电池${_th_c_str}°C${_siop_hint})，最高负载 ${_top_name}(CPU ${_top_ticks}%)"
+  fi
+  return 0
+}
+
+# v2.0.11: 息屏隐性耗电只读哨兵（搭车 300s 息屏循环，亮屏 0-fork 跳过；只报账写 flag/log，绝不强杀或冻结）
+idle_drain_sentinel() {
+  _id_now=$1
+  if ! screen_off || [ -f "$CAMERA_ACTIVE_FLAG" ]; then
+    _idle_cpu_snap=""
+    _idle_cpu_ts=0
+    _idle_spin_pkg=""
+    _idle_spin_streak=0
+    _idle_gps_pkg=""
+    _idle_gps_streak=0
+    return 0
+  fi
+  [ "${_sc_off_since:-0}" -gt 0 ] && [ $((_id_now - _sc_off_since)) -ge 300 ] || return 0
+
+  # 维度 A：息屏非前台未冻结后台单核空转（>=15% 持续 2 轮，即 >=10 分钟）
+  _id_cur_snap=$(awk '{pid=FILENAME; sub(/.*\/proc\//,"",pid); sub(/\/stat/,"",pid); if (pid !~ /^[0-9]+$/) next; sub(/^[0-9]+ \(.*\) /,""); t=$12+$13; if (t>0) print pid, t}' /proc/[0-9]*/stat 2>/dev/null)
+  if [ -n "$_idle_cpu_snap" ] && [ "${_idle_cpu_ts:-0}" -gt 0 ]; then
+    _id_dt=$((_id_now - _idle_cpu_ts))
+    if [ "$_id_dt" -ge 120 ]; then
+      _id_cands=$(printf '%s\n---\n%s\n' "$_idle_cpu_snap" "$_id_cur_snap" | awk -v dt="$_id_dt" '
+        $0=="---" { phase=1; next }
+        phase==0 { t1[$1]=$2+0; next }
+        {
+          if (($1 in t1) && t1[$1] > 0) {
+            d = ($2+0) - t1[$1]
+            if (d > 0 && d <= dt * 850) {
+              pct = int(d / dt)
+              if (pct >= 15) print pct, $1
+            }
+          }
+        }
+      ' | sort -nr | head -n 6)
+      _id_hit_pid=""; _id_hit_pkg=""; _id_hit_pct=0
+      while read -r _cpct _cpid; do
+        case "$_cpid" in ''|*[!0-9]*) continue;; esac
+        [ -d "/proc/$_cpid" ] || continue
+        is_app_uid "$_cpid" >/dev/null || continue
+        is_frozen_pid "$_cpid" && continue
+        is_in_top_app_cgroup "$_cpid" && continue
+        is_foreground_service "$_cpid" && continue
+        _cpkg=$(pkg_of "$_cpid")
+        case "$_cpkg" in ''|*" "*) continue;; esac
+        _id_hit_pid=$_cpid; _id_hit_pkg=$_cpkg; _id_hit_pct=$_cpct
+        break
+      done <<EOF
+$_id_cands
+EOF
+      if [ -n "$_id_hit_pkg" ]; then
+        if [ "$_id_hit_pkg" = "$_idle_spin_pkg" ]; then
+          _idle_spin_streak=$((_idle_spin_streak + 1))
+        else
+          _idle_spin_pkg=$_id_hit_pkg
+          _idle_spin_streak=1
+        fi
+        if [ "$_idle_spin_streak" -ge 2 ]; then
+          _id_vac=$(classify_freeze_vacuum "$_id_hit_pkg")
+          echo "pkg=$_id_hit_pkg pid=$_id_hit_pid cpu=$_id_hit_pct vacuum=$_id_vac span=$_id_dt streak=$_idle_spin_streak ts=$(date '+%m-%d %H:%M:%S')" > "$IDLE_SPIN_FLAG" 2>/dev/null
+          logx W "warn=idle_cpu_spin pid=$_id_hit_pid pkg=$_id_hit_pkg cpu=${_id_hit_pct}% vacuum=$_id_vac span=${_id_dt}s streak=$_idle_spin_streak msg=息屏后台未冻结持续空转_只读告警"
+        fi
+      else
+        _idle_spin_pkg=""
+        _idle_spin_streak=0
+      fi
+    fi
+  fi
+  _idle_cpu_snap=$_id_cur_snap
+  _idle_cpu_ts=$_id_now
+
+  # 维度 B：息屏高精度 GPS 定位持续占用（持续 2 轮，即 >=10 分钟）
+  if ! in_voice_call; then
+    _id_gps_info=$(idle_gps_active_culprit)
+    if [ -n "$_id_gps_info" ]; then
+      set -- $_id_gps_info
+      _id_gpkg=${1:-}; _id_gintv=${2:-HIGH}
+      if [ "$_id_gpkg" = "$_idle_gps_pkg" ]; then
+        _idle_gps_streak=$((_idle_gps_streak + 1))
+      else
+        _idle_gps_pkg=$_id_gpkg
+        _idle_gps_streak=1
+      fi
+      if [ "$_idle_gps_streak" -ge 2 ]; then
+        echo "pkg=$_id_gpkg interval=$_id_gintv streak=$_idle_gps_streak ts=$(date '+%m-%d %H:%M:%S')" > "$IDLE_GPS_FLAG" 2>/dev/null
+        logx W "warn=idle_gps_hold pkg=$_id_gpkg interval=$_id_gintv streak=$_idle_gps_streak msg=息屏后台持续持有高精度GPS定位_只读告警"
+      fi
+    else
+      _idle_gps_pkg=""
+      _idle_gps_streak=0
+    fi
   fi
   return 0
 }
@@ -517,7 +609,7 @@ _prev_boot_id=""
 [ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
 if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
   echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" "$VM_WMARK_ORIG" "$ZRAM_WBL_ORIG" "$THERMAL_FLAG" "$THERMAL_NOTIFY_TS" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" "$VM_WMARK_ORIG" "$ZRAM_WBL_ORIG" "$THERMAL_FLAG" "$THERMAL_NOTIFY_TS" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
@@ -570,6 +662,12 @@ _sc_off_since=0
 last_kswapd_cpu=0
 ss_heap_high_count=0
 thermal_hot_streak=0
+_idle_cpu_snap=""
+_idle_cpu_ts=0
+_idle_spin_pkg=""
+_idle_spin_streak=0
+_idle_gps_pkg=""
+_idle_gps_streak=0
 last_tick=""
 rm -f "$THERMAL_FLAG" 2>/dev/null
 
@@ -670,6 +768,9 @@ while true; do
 
   # d. v2.0.10: 0-fork UFS 闪存护航搭车复检（稳态仅内置 read 1 个 sysfs 整数，0 新增唤醒防跨日重填）
   zram_wbl_apply
+
+  # e. v2.0.11: 息屏隐性耗电与“冻结真空”只读哨兵（亮屏 0-fork 跳过，息屏 >=5m 搭车 300s 节拍）
+  idle_drain_sentinel "$now_s"
 
   # ---------------------------------------------------------
   # 2. 每 3 分钟（仅亮屏且非 CAMERA_ACTIVE_FLAG 时）：极端 CPU+IO 熔断器

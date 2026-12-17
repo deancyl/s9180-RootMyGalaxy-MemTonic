@@ -49,3 +49,12 @@ su -c 'sh /data/adb/modules/rmg_memtonic/service.sh'
 ## 升级后还需要重新获取 root 吗
 
 升级模块不需要。只有**完整重启**（含系统更新）才会丢临时 root，需要在开机后重新 exploit。
+
+## 息屏低温异常掉电：三星 + NoActive「系统外衣冻结真空」治理指南
+
+在三星 One UI（`Freecess` 未启用 + 原生 `CachedAppOptimizer` 未开启）配合 NoActive 墓碑的环境下，预装在 `/product/app` 或 `/system_ext/app` 下的常规应用（例如 Gmail `com.google.android.gm`）会被 NoActive 默认视为系统应用豁免，从而落入“三不管冻结真空”。
+
+当 MemTonic WebUI 首屏出现「息屏后台空转告警」且定性为 **`sys_exempt`（系统外衣冻结真空）** 时，可按需通过以下三步收编（兼顾省电与实时推送）：
+1. **加入 NoActive 用户应用纳管**：在 `/data/system/NoActive_*/config/MasterConfig.json` 的 **`userAppSet`** 中添加该包名（注意：**不是 `systemAppSet`**，`systemAppSet` 是反过来把用户应用标为系统豁免）；
+2. **配好 FCM 瞬时解冻**：在 `/data/system/NoActive_*/config/AdvanceConfig.json` 的 **`fcmAppSet`** 中加入该包名（若已装 LSPosed 模块 `fcmfix` 也一并勾选）；
+3. **软重启生效并实机验收**：软重启后执行 `su -c 'pm freezer query 0#<包名>'`，确认返回 `isSystem: false` 且 `isIgnore: false` 即表示已成功纳入墓碑冻结。
