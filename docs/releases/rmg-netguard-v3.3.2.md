@@ -2,7 +2,11 @@
 
 发布日期：2026-12-19
 
-## 本次修复
+## 白话速览（你实际会感受到的变化）
+- **软重启/升级 AGH 后不再“广告过滤失效卡死”**：以前手机软重启或 AdGuardHome 升级到 `20261218` 后，NetGuard 读到过期 PID 文件会误以为 AGH 离线，一直停在“绕过 AGH（fallback）”状态并把劫持规则摘掉；现在只要 AGH 实际在运行，模块会自动识别它、自动补挂 IPv4/IPv6 DNS 过滤并把 Clash 切回 AGH，全程无需手动处理。
+- **消除系统后台 `ss` 工具隐性崩溃**：以前在切网清理 AGH 残留连接时，会触发三星 Android 16 内置 `ss` 命令的空指针缺陷，在 `/data/tombstones/` 里留下崩溃记录；现在限定只扫描 TCP/IP 连接，清连接照常生效且 0 崩溃。
+
+## 技术细节与修复清单
 
 ### 1. 根治软重启与 AGH `20261218` 下永久滞留 `fallback` 旁路态及 `OUTPUT` 重定向未生效
 - **4 级 `agh_pid()` 验活回退**：依次校验 `/data/adb/agh/agh.pid` → `/data/adb/agh/bin/agh.pid` → `pidof AdGuardHome` → `/proc/[0-9]*` 扫描（验证 `comm == AdGuardHome` 且非 `Z` 态），彻底消除因 AGH `20261218` 保留旧 `settings.conf` 缺失 `PID_FILE`、残留过期 `agh.pid` 导致的误判离线与反手摘除 `OUTPUT` 劫持链问题。

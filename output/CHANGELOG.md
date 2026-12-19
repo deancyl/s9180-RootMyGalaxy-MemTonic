@@ -4,7 +4,11 @@
 
 ## RMG NetGuard v3.3.2 (vc47) — 修复软重启/AGH `20261218` 滞留 `fallback` 与 `ss -K` 空指针 SIGSEGV 崩溃（2026-12-19）
 
-### 修复与加固
+### 白话速览（你实际会感受到的变化）
+- **软重启/升级 AGH 后不再“广告过滤失效卡死”**：以前手机软重启或 AdGuardHome 升级到 `20261218` 后，NetGuard 会误以为 AGH 没启动，一直停在“绕过 AGH（fallback）”状态，导致广告过滤完全失效、必须手动折腾；现在只要 AGH 在跑，模块会自动发现它、自动重新接管 IPv4/IPv6 DNS 过滤，并把 Clash 切回 AGH，全程零干预。
+- **不再在后台悄悄把系统 `ss` 进程搞崩溃**：以前切网清理 AGH 残留连接时，会触发三星 Android 16 自带 `ss` 工具的一个空指针 bug，在系统里留下崩溃转储文件（`tombstone`）；现在加上精准参数避开该 bug，清连接照常生效且 0 崩溃。
+
+### 技术细节与修复清单
 - **根治 AGH `20261218` 无 `PID_FILE` / 过期 `agh.pid` 导致的永久滞留 `fallback` 与主动摘除劫持链**：
   - `agh_pid()` 升级为 4 级验活回退（`agh.pid` → `bin/agh.pid` → `pidof AdGuardHome` → `/proc/[0-9]*` 扫描），通过 `_is_valid_agh_pid()` 校验 `comm == AdGuardHome` 且非僵尸态，彻底免疫软重启或 AGH 升级留下的过期 PID 文件。
   - 新增 `ensure_agh_attached()` 与 `manual_detach` 人工摘除隔离：`sync_all()` 在自动模式且 AGH 恢复在线时自动补挂 IPv4 `OUTPUT -> ADGUARD_REDIRECT_DNS` 与 IPv6 `OUTPUT -> ADGUARD_BLOCK_DNS`（及 `ADGUARD_REDIRECT_DNS6`），自动清除滞留 `run/fallback` 并恢复 Clash `127.0.0.1:5591`；同时严格尊重 WebUI 人工点击「手动摘除劫持」。
