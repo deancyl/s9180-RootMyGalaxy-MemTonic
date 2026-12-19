@@ -2,6 +2,19 @@
 
 ---
 
+## RMG NetGuard v3.3.2 (vc47) — 修复软重启/AGH `20261218` 滞留 `fallback` 与 `ss -K` 空指针 SIGSEGV 崩溃（2026-12-19）
+
+### 修复与加固
+- **根治 AGH `20261218` 无 `PID_FILE` / 过期 `agh.pid` 导致的永久滞留 `fallback` 与主动摘除劫持链**：
+  - `agh_pid()` 升级为 4 级验活回退（`agh.pid` → `bin/agh.pid` → `pidof AdGuardHome` → `/proc/[0-9]*` 扫描），通过 `_is_valid_agh_pid()` 校验 `comm == AdGuardHome` 且非僵尸态，彻底免疫软重启或 AGH 升级留下的过期 PID 文件。
+  - 新增 `ensure_agh_attached()` 与 `manual_detach` 人工摘除隔离：`sync_all()` 在自动模式且 AGH 恢复在线时自动补挂 IPv4 `OUTPUT -> ADGUARD_REDIRECT_DNS` 与 IPv6 `OUTPUT -> ADGUARD_BLOCK_DNS`（及 `ADGUARD_REDIRECT_DNS6`），自动清除滞留 `run/fallback` 并恢复 Clash `127.0.0.1:5591`；同时严格尊重 WebUI 人工点击「手动摘除劫持」。
+  - `on_agh.sh` 与 `ensure_listeners()` 移除对 `agh.pid` 的单点依赖，新增对 `/data/adb/modules/AdGuardHome:nd`（`disable` 开关）与 `/data/adb/agh/history.log`（2s 防抖）的联动监听，全面兼容 `tool.sh`（AGH `20261218`）与 `aghctl` 双架构；同步修复 `agh_restart_safe()` 按 AGH `service.sh` 准确选择 `tool.sh stop/start`（移除无效 `tool.sh restart`）。
+  - `service.sh` 启动/软重启时清除 `manual_detach`，并将一次性异步补齐窗口扩展至 `+2s / +10s / +20s`（结束后仍 0 常驻 Shell）；`do_doctor()` 与 `do_repair()` 同步纳入 v6 挂载与滞留 `fallback` 检测。
+- **修复 Android 16 `/system/bin/ss -K` 空指针 SIGSEGV 崩溃（`tombstone_16..18`）**：
+  - `flush_stale_agh_tun_sockets()` 将裸 `ss -K src ...` 修正为显式限定 TCP 与地址族的 `ss -H -K -t -4/-6 -n src "$lip" sport = ":$lport"`，彻底避免旧版 `iproute2-ss171113` 遍历 AF_UNIX 套接字时触发空指针解引用崩溃，并兼容 `[::ffff:172.19.*]` 双栈映射地址与精确计数。
+
+---
+
 ## RMG NetGuard v3.3.1 (vc46) — 固化 Google FCM `mtalk.google.com` 白名单与第 10 项只读 FCM/IPv6 边界体检（2026-12-17）
 
 ### 新增与加固

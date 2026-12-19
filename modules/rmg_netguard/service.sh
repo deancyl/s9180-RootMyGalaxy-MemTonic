@@ -53,17 +53,24 @@ while [ "$_w" -lt 15 ]; do
 done
 pkill -9 -f "rmg_netguard/scripts/netguard.sh" 2>/dev/null
 
+# 每次启动/软重启/热部署时清除人工摘除标记，确保自动守卫闭环
+rm -f "$RUN/manual_detach" 2>/dev/null
+
 # 零延迟第一时间先锁死 24500 nop + 17500 goto 24500 策略路由并统一拉起双 inotifyd 监听器（抢在 AGH 启动联网前防止错绑 tun0）
 /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
 
-# 异步在 +2s / +10s 补齐规则（覆盖 AGH 冷启动建链窗口；10s 后自动退出，0 常驻 Shell）
+# 异步在 +2s / +10s / +20s 补齐规则（覆盖 AGH 冷启动建链与软重启窗口；20s 后自动退出，0 常驻 Shell）
 (
   if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
     sleep 2
     /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 8
     /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    sleep 10
+    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
   else
+    sleep 15
+    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 15
     /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
   fi

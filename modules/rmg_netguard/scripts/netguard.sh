@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.3.0 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration & One-Click Doctor/Repair
+# RMG NetGuard v3.3.2 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration & One-Click Doctor/Repair
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP, 0 AGH config edits.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -23,14 +23,18 @@ MODE_FILE="$RUN/mode"          # auto | observe
 INTEG_FILE="$RUN/integration"  # on | off
 LOG_FILE="$RUN/events.log"
 FLAG_FB="$RUN/fallback"
+FLAG_MANUAL_DETACH="$RUN/manual_detach"
 LOCK_FILE="$RUN/.lock.fd"
 LOCK_DIR="$RUN/.lock"
 
 AGH_PID_FILE="/data/adb/agh/agh.pid"
 AGH_PID_FILE_LEGACY="/data/adb/agh/bin/agh.pid"
 AGH_YAML="/data/adb/agh/bin/AdGuardHome.yaml"
+AGH_SETTINGS="/data/adb/agh/settings.conf"
 AGH_CTL="/data/adb/agh/bin/aghctl"
 AGH_TOOL_LEGACY="/data/adb/agh/scripts/tool.sh"
+AGH_IPT_SCRIPT="/data/adb/agh/scripts/iptables.sh"
+AGH_MOD_SVC="/data/adb/modules/AdGuardHome/service.sh"
 AGH_CHAIN="ADGUARD_REDIRECT_DNS"
 AGH_CHAIN6="ADGUARD_REDIRECT_DNS6"
 AGH_BLOCK6="ADGUARD_BLOCK_DNS"
@@ -107,26 +111,45 @@ vpn_up() {
   return 1
 }
 
-agh_pid() {
-  local p="" comm="" st=""
-  if [ -r "$AGH_PID_FILE" ]; then
-    read -r p < "$AGH_PID_FILE" 2>/dev/null
-  elif [ -r "$AGH_PID_FILE_LEGACY" ]; then
-    read -r p < "$AGH_PID_FILE_LEGACY" 2>/dev/null
-  fi
-  if [ -z "$p" ]; then
-    p=$(pidof AdGuardHome 2>/dev/null)
-    p="${p%% *}"
-  fi
-  case "$p" in ''|*[!0-9]*) echo 0; return 1 ;; esac
-  [ -r "/proc/$p/comm" ] || { echo 0; return 1; }
-  read -r comm < "/proc/$p/comm" 2>/dev/null
-  [ "$comm" = "AdGuardHome" ] || { echo 0; return 1; }
-  read -r st < "/proc/$p/stat" 2>/dev/null
+_is_valid_agh_pid() {
+  local pid="$1" comm="" st=""
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/comm" ] || return 1
+  read -r comm < "/proc/$pid/comm" 2>/dev/null || return 1
+  [ "$comm" = "AdGuardHome" ] || return 1
+  [ -r "/proc/$pid/stat" ] || return 1
+  read -r st < "/proc/$pid/stat" 2>/dev/null || return 1
   st="${st##*) }"
-  [ "${st%% *}" != "Z" ] || { echo 0; return 1; }
-  echo "$p"
-  return 0
+  [ "${st%% *}" != "Z" ]
+}
+
+agh_pid() {
+  local p="" cand="" d=""
+  for cand in "$AGH_PID_FILE" "$AGH_PID_FILE_LEGACY"; do
+    if [ -r "$cand" ]; then
+      p=""
+      read -r p < "$cand" 2>/dev/null
+      if _is_valid_agh_pid "$p"; then
+        echo "$p"
+        return 0
+      fi
+    fi
+  done
+  for p in $(pidof AdGuardHome 2>/dev/null); do
+    if _is_valid_agh_pid "$p"; then
+      echo "$p"
+      return 0
+    fi
+  done
+  for d in /proc/[0-9]*; do
+    p="${d#/proc/}"
+    if _is_valid_agh_pid "$p"; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo 0
+  return 1
 }
 
 agh_port_up() {
@@ -216,24 +239,43 @@ ensure_agh_direct_route() {
 }
 
 # 精准清理 AGH 在并发冷启动窗口内错绑到 172.19.x (tun0) 的旧 TCP 长连接（绝不误伤其他进程）
+# 必须显式限定 -t -4/-6 -n：Android 内置 iproute2-ss171113 在缺省 -t 时会遍历 AF_UNIX 套接字并对 -K 触发空指针 SIGSEGV
 flush_stale_agh_tun_sockets() {
   command -v ss >/dev/null 2>&1 || return 0
-  local p pairs pair lip lport killed=0
+  local p pairs pair lip lport fam_flag out killed=0 failed=0
   p=$(agh_pid)
   [ "$p" != "0" ] || return 0
-  pairs=$(ss -tnp 2>/dev/null | grep "pid=${p}," | awk '$4 ~ /^172\.19\./ {print $4}')
+  pairs=$(ss -Htnp 2>/dev/null | grep "pid=${p}," | awk '$4 ~ /^(172\.19\.|\[?::ffff:172\.19\.)/ {print $4}')
   [ -n "$pairs" ] || return 0
   for pair in $pairs; do
-    lip="${pair%:*}"; lport="${pair##*:}"
+    lport="${pair##*:}"
+    lip="${pair%:*}"
     case "$lport" in ''|*[!0-9]*) continue ;; esac
-    if ss -K src "$lip" sport = ":$lport" >/dev/null 2>&1; then
-      killed=$(( killed + 1 ))
+    case "$lip" in
+      172.19.*)
+        fam_flag="-4"
+        ;;
+      \[::ffff:172.19.*\]|::ffff:172.19.*)
+        lip="${lip#\[}"
+        lip="${lip%\]}"
+        lip="[$lip]"
+        fam_flag="-6"
+        ;;
+      *)
+        continue
+        ;;
+    esac
+    out=$(ss -H -K -t "$fam_flag" -n src "$lip" sport = ":$lport" 2>/dev/null)
+    if [ $? -eq 0 ]; then
+      [ -n "$out" ] && killed=$(( killed + 1 ))
+    else
+      failed=$(( failed + 1 ))
     fi
   done
   if [ "$killed" -gt 0 ]; then
     log_ev "RULE" "flushed $killed stale AGH tun0 TCP socket(s) (PID $p)"
-  else
-    log_ev "WARN" "detected stale AGH tun0 TCP socket(s) (PID $p); ss -K unavailable"
+  elif [ "$failed" -gt 0 ]; then
+    log_ev "WARN" "detected stale AGH tun0 TCP socket(s) (PID $p); ss -K -t failed"
   fi
 }
 
@@ -313,20 +355,70 @@ ensure_tun_bypass() {
   fi
 }
 
+agh_ipt_enabled() {
+  local v="true"
+  if [ -r "$AGH_SETTINGS" ]; then
+    v=$(grep '^enable_iptables=' "$AGH_SETTINGS" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d '"\r ')
+  fi
+  [ "${v:-true}" = "true" ]
+}
+
+agh_block_v6_enabled() {
+  local v="true"
+  if [ -r "$AGH_SETTINGS" ]; then
+    v=$(grep '^block_ipv6_dns=' "$AGH_SETTINGS" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d '"\r ')
+  fi
+  [ "${v:-true}" = "true" ]
+}
+
+ensure_agh_attached() {
+  agh_ipt_enabled || return 0
+  local attached=0
+  if iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1; then
+    if ! iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; then
+      if iptables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN" 2>/dev/null; then
+        log_ev "CTRL" "attached OUTPUT -> $AGH_CHAIN"
+        attached=1
+      fi
+    fi
+  fi
+  if agh_block_v6_enabled && ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+    if ! ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null; then
+      if ip6tables -w -t filter -I OUTPUT 1 -j "$AGH_BLOCK6" 2>/dev/null; then
+        log_ev "CTRL" "attached OUTPUT -> $AGH_BLOCK6"
+        attached=1
+      fi
+    fi
+  fi
+  if ip6tables -w -t nat -L "$AGH_CHAIN6" >/dev/null 2>&1; then
+    if ! ip6tables -w -t nat -C OUTPUT -j "$AGH_CHAIN6" 2>/dev/null; then
+      ip6tables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN6" 2>/dev/null && attached=1
+    fi
+  fi
+  return 0
+}
+
 do_detach() {
-  local c=0
+  local c=0 c6=0
   while iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; do
     iptables -w -t nat -D OUTPUT -j "$AGH_CHAIN" 2>/dev/null || break
     c=$(( c + 1 )); [ "$c" -ge 10 ] && break
   done
   while ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null; do
     ip6tables -w -t filter -D OUTPUT -j "$AGH_BLOCK6" 2>/dev/null || break
+    c6=$(( c6 + 1 )); [ "$c6" -ge 10 ] && break
   done
   while ip6tables -w -t nat -C OUTPUT -j "$AGH_CHAIN6" 2>/dev/null; do
     ip6tables -w -t nat -D OUTPUT -j "$AGH_CHAIN6" 2>/dev/null || break
+    c6=$(( c6 + 1 )); [ "$c6" -ge 20 ] && break
   done
-  [ "$c" -ge 1 ] && log_ev "CTRL" "detached OUTPUT -> $AGH_CHAIN (removed=$c)"
+  [ "$c" -ge 1 ] && log_ev "CTRL" "detached OUTPUT -> $AGH_CHAIN (removed=$c, v6=$c6)"
   echo "OK: detached ($c)"
+}
+
+do_detach_manual() {
+  touch "$FLAG_MANUAL_DETACH" 2>/dev/null
+  do_detach
 }
 
 do_attach() {
@@ -336,12 +428,10 @@ do_attach() {
     echo "SKIP: AGH not ready"
     return 2
   fi
+  rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
   ensure_tun_bypass
   ensure_agh_direct_route
-  if ! iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; then
-    iptables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN" 2>/dev/null && \
-      log_ev "CTRL" "attached OUTPUT -> $AGH_CHAIN"
-  fi
+  ensure_agh_attached
   echo "OK: attached"
 }
 
@@ -723,16 +813,24 @@ refresh_clash_watch() {
 ensure_listeners() {
   command -v inotifyd >/dev/null 2>&1 || return 0
   local pf p alive
-  # 1. AGH listener self-heal (同时监听新版 /data/adb/agh/agh.pid 与旧版 /data/adb/agh/bin/agh.pid)
+  # 1. AGH listener self-heal (同时监听 /data/adb/agh、/data/adb/agh/bin 与 AdGuardHome 模块目录，兼容 tool.sh 缺 PID_FILE 与 aghctl)
   if [ -d /data/adb/agh ]; then
     pf="$RUN/inotify.pid"; p=""; alive=0
     [ -r "$pf" ] && read -r p < "$pf" 2>/dev/null
     case "$p" in ''|*[!0-9]*) ;; *)
-      [ -r "/proc/$p/cmdline" ] && grep -q "on_agh.sh" "/proc/$p/cmdline" 2>/dev/null && alive=1 ;;
+      if [ -r "/proc/$p/cmdline" ] && grep -q "on_agh.sh" "/proc/$p/cmdline" 2>/dev/null; then
+        if [ ! -d /data/adb/modules/AdGuardHome ] || grep -q "/data/adb/modules/AdGuardHome" "/proc/$p/cmdline" 2>/dev/null; then
+          alive=1
+        else
+          kill "$p" 2>/dev/null
+        fi
+      fi
+      ;;
     esac
     if [ "$alive" = "0" ]; then
       local agh_watch="/data/adb/agh:ndwy"
       [ -d /data/adb/agh/bin ] && agh_watch="${agh_watch} /data/adb/agh/bin:ndwy"
+      [ -d /data/adb/modules/AdGuardHome ] && agh_watch="${agh_watch} /data/adb/modules/AdGuardHome:nd"
       # shellcheck disable=SC2086
       nohup inotifyd "$MODDIR/scripts/on_agh.sh" $agh_watch </dev/null >/dev/null 2>&1 9>&- &
       echo $! > "$pf"
@@ -777,6 +875,9 @@ sync_all() {
 
   if [ "$port_ok" = "1" ]; then
     ensure_tun_bypass
+    if [ "$(mode_get)" = "auto" ] && [ ! -f "$FLAG_MANUAL_DETACH" ]; then
+      ensure_agh_attached
+    fi
   elif [ "$(mode_get)" = "auto" ]; then
     do_detach >/dev/null
   fi
@@ -785,10 +886,16 @@ sync_all() {
     if [ "$port_ok" = "0" ] && [ ! -f "$FLAG_FB" ]; then
       patch_clash "223.5.5.5" && touch "$FLAG_FB" && log_ev "INTEG" "AGH offline -> fallback 223.5.5.5"
     elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
-      patch_clash "$NS5591" && rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> restored $NS5591"
+      if active_profile; then
+        patch_clash "$NS5591" && rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> restored $NS5591"
+      else
+        rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> cleared stale fallback flag"
+      fi
     elif [ "$port_ok" = "1" ] && active_profile && ! is_profile_patched; then
       patch_clash "$NS5591" && [ "$PATCH_CHANGED" = "1" ] && log_ev "INTEG" "profile/override drift detected -> re-patched $UUID"
     fi
+  elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
+    rm -f "$FLAG_FB" 2>/dev/null
   fi
 }
 
@@ -1037,12 +1144,18 @@ agh_yaml_repair() {
 }
 
 agh_restart_safe() {
-  if [ -x "$AGH_CTL" ]; then
+  if [ -r "$AGH_MOD_SVC" ] && grep -q "aghctl" "$AGH_MOD_SVC" 2>/dev/null && [ -x "$AGH_CTL" ]; then
     "$AGH_CTL" stop </dev/null >/dev/null 2>&1 9>&-
     sleep 1
     "$AGH_CTL" start </dev/null >/dev/null 2>&1 9>&-
   elif [ -x "$AGH_TOOL_LEGACY" ]; then
-    "$AGH_TOOL_LEGACY" restart </dev/null >/dev/null 2>&1 9>&-
+    "$AGH_TOOL_LEGACY" stop </dev/null >/dev/null 2>&1 9>&-
+    sleep 1
+    "$AGH_TOOL_LEGACY" start </dev/null >/dev/null 2>&1 9>&-
+  elif [ -x "$AGH_CTL" ]; then
+    "$AGH_CTL" stop </dev/null >/dev/null 2>&1 9>&-
+    sleep 1
+    "$AGH_CTL" start </dev/null >/dev/null 2>&1 9>&-
   else
     return 1
   fi
@@ -1139,8 +1252,11 @@ do_doctor() {
   fi
 
   # 2. 53 端口劫持与 tun+/NetCheck 豁免
-  local h_on=0 tb=0 nc_ok=1 uids uid
+  local h_on=0 h6_ok=1 tb=0 nc_ok=1 uids uid
   iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null && h_on=1
+  if agh_block_v6_enabled && ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+    ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null || h6_ok=0
+  fi
   iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null && tb=1
   uids=$(grep -E 'com\.google\.android\.captiveportallogin |com\.google\.android\.networkstack ' /data/system/packages.list 2>/dev/null | cut -d' ' -f2)
   [ -z "$uids" ] && uids="10173 1073"
@@ -1152,10 +1268,10 @@ do_doctor() {
     _add_item "tun_bypass" "53 端口劫持与豁免" "fail" "AGH 已离线但劫持链仍挂载(会导致全机断网)"
   elif [ "$port_ok" = "0" ]; then
     _add_item "tun_bypass" "53 端口劫持与豁免" "warn" "AGH 未运行，当前直通无劫持"
-  elif [ "$h_on" = "1" ] && [ "$tb" = "1" ] && [ "$nc_ok" = "1" ]; then
-    _add_item "tun_bypass" "53 端口劫持与豁免" "ok" "已挂载且顶部含 tun+ 与 NetCheck 豁免"
+  elif [ "$h_on" = "1" ] && [ "$h6_ok" = "1" ] && [ "$tb" = "1" ] && [ "$nc_ok" = "1" ]; then
+    _add_item "tun_bypass" "53 端口劫持与豁免" "ok" "已挂载(v4/v6)且顶部含 tun+ 与 NetCheck 豁免"
   else
-    _add_item "tun_bypass" "53 端口劫持与豁免" "fail" "劫持=${h_on} tun豁免=${tb} NetCheck=${nc_ok}"
+    _add_item "tun_bypass" "53 端口劫持与豁免" "fail" "劫持v4=${h_on} v6=${h6_ok} tun豁免=${tb} NetCheck=${nc_ok}"
   fi
 
   # 3. 双 inotifyd 监听器（含新版 aghctl 双路径）
@@ -1187,6 +1303,8 @@ EOF
   # 6. Clash 串联补丁与防漂移（sniffer override-destination=false + geosite:cn + 无被墙DoH）
   if [ "$(integ_get)" != "on" ]; then
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "warn" "串联补丁未开启"
+  elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "AGH 已在线但仍滞留 fallback 熔断态 (223.5.5.5)"
   elif ! active_profile; then
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "skip" "未检测到激活的 Clash 订阅"
   elif is_profile_patched; then
@@ -1293,29 +1411,44 @@ EOF
     fi
   fi
 
-  # 5. 修复 53 端口劫持链（在线补全 tun+ 与 NetCheck；离线摘除残留劫持防断网）
+  # 5. 修复 53 端口劫持链（在线补全 v4/v6 挂载与 tun+/NetCheck；离线摘除残留劫持防断网）
   local p port_ok=0
   p=$(agh_pid)
   [ "$p" != "0" ] && agh_port_up && port_ok=1
   if [ "$port_ok" = "1" ]; then
+    rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
     local need_ipt=0
+    if agh_ipt_enabled && ! iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1 && [ -x "$AGH_IPT_SCRIPT" ]; then
+      "$AGH_IPT_SCRIPT" enable </dev/null >/dev/null 2>&1 9>&-
+      need_ipt=1
+    fi
     iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || need_ipt=1
+    if agh_block_v6_enabled && ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+      ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null || need_ipt=1
+    fi
     iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null || need_ipt=1
     ensure_tun_bypass
-    if ! iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null && [ "$(mode_get)" = "auto" ]; then
-      iptables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN" 2>/dev/null
+    if [ "$(mode_get)" = "auto" ]; then
+      ensure_agh_attached
     fi
-    [ "$need_ipt" = "1" ] && _add_fix "已补全 53 端口劫持与 tun+/NetCheck 豁免"
+    [ "$need_ipt" = "1" ] && _add_fix "已补全 53 端口劫持(v4/v6)与 tun+/NetCheck 豁免"
   else
-    if iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; then
+    if iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null; then
       do_detach >/dev/null
       _add_fix "AGH 离线，已自动摘除残留劫持链防止断网"
     fi
   fi
 
   # 6. 自愈双 inotifyd 监听器
-  local need_in=0
-  pgrep -f "on_agh.sh" >/dev/null 2>&1 || need_in=1
+  local need_in=0 _ap=""
+  if [ -r "$RUN/inotify.pid" ]; then
+    read -r _ap < "$RUN/inotify.pid" 2>/dev/null
+  fi
+  if ! pgrep -f "on_agh.sh" >/dev/null 2>&1; then
+    need_in=1
+  elif [ -d /data/adb/modules/AdGuardHome ] && [ -n "$_ap" ] && [ -r "/proc/$_ap/cmdline" ] && ! grep -q "/data/adb/modules/AdGuardHome" "/proc/$_ap/cmdline" 2>/dev/null; then
+    need_in=1
+  fi
   pgrep -f "on_clash.sh" >/dev/null 2>&1 || need_in=1
   if [ "$need_in" = "1" ] && [ "$(mode_get)" = "auto" ]; then
     ensure_listeners
@@ -1325,9 +1458,13 @@ EOF
   # 7. 修复 Clash 串联补丁（sniffer override-destination=false + geosite:cn + override.json 去被墙DoH）
   if [ "$(integ_get)" = "on" ] && active_profile; then
     if [ "$port_ok" = "1" ] && { [ -f "$FLAG_FB" ] || ! is_profile_patched; }; then
+      local had_fb=0
+      [ -f "$FLAG_FB" ] && had_fb=1
       if patch_clash "$NS5591"; then
         rm -f "$FLAG_FB" 2>/dev/null
-        [ "$PATCH_CHANGED" = "1" ] && _add_fix "已重新注入 Clash 串联与防死锁补丁"
+        if [ "$PATCH_CHANGED" = "1" ] || [ "$had_fb" = "1" ]; then
+          _add_fix "已脱离 fallback 并重新注入 Clash 串联与防死锁补丁"
+        fi
       fi
     elif [ "$port_ok" = "0" ] && [ ! -f "$FLAG_FB" ]; then
       if patch_clash "223.5.5.5"; then
@@ -1335,6 +1472,9 @@ EOF
         _add_fix "AGH 离线，已切换 Clash 至 223.5.5.5 熔断兜底"
       fi
     fi
+  elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
+    rm -f "$FLAG_FB" 2>/dev/null
+    _add_fix "已清除滞留 fallback 标记"
   fi
 
   # 8. 检测运行中的 Clash 是否需要手动开关一次以重载内存配置
@@ -1364,7 +1504,7 @@ do_status() {
   fi
   if is_profile_patched; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.3.1"
+  local ver="v3.3.2"
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
@@ -1408,9 +1548,9 @@ case "$1" in
   doctor)     do_doctor ;;
   repair)     with_lock do_repair ;;
   stop)       with_lock do_stop ;;
-  detach)     with_lock do_detach ;;
+  detach)     with_lock do_detach_manual ;;
   attach)     with_lock do_attach ;;
-  mode_auto)  echo auto > "$MODE_FILE"; with_lock sync_all; echo "OK: mode=auto" ;;
+  mode_auto)  rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null; echo auto > "$MODE_FILE"; with_lock sync_all; echo "OK: mode=auto" ;;
   mode_obs)   echo observe > "$MODE_FILE"; with_lock clear_agh_direct_route; echo "OK: mode=observe" ;;
   integ_on)   with_lock do_integ_on ;;
   integ_off)  with_lock do_integ_off ;;
