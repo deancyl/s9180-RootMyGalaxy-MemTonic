@@ -1,137 +1,88 @@
-# RootMyGalaxy & MemTonic (Samsung Galaxy S23 Ultra Special Edition)
+# RootMyGalaxy & MemTonic / NetGuard (Samsung Galaxy S23 Ultra)
 
-> 🚀 **专为三星 Galaxy S23 Ultra（SM-S9180）打造的免熔断（Zero-Knox）临时 Root 引擎与 MemTonic 深度调优守护生态**  
-> 基于上游 [BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy) 的 v0.2.36，针对港版/国行 `S9180ZHS8FZG1`（骁龙 8 Gen 2 for Galaxy）固件深度移植，内嵌 **KernelSU v3.3.2 (32767)** 晚期加载（late-load）引擎与 **MemTonic** 实时性能与内存守护体系。
+> 🚀 **专为三星 Galaxy S23 Ultra（`SM-S9180`）打造的免熔断（Zero-Knox）临时 Root 套件与双模块守护生态**  
+> 基于上游 [BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy) `v0.2.36`，针对港版/国行 `S9180ZHS8FZG1`（骁龙 8 Gen 2 for Galaxy）深度移植，内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** `late-load` 引擎，配套 **RMG MemTonic**（性能/内存/闪存/耗电守护）与 **RMG NetGuard**（零常驻 Shell DNS/路由护栏）。
 
-> ⚠️ **【核心安全边界：内存态临时 Root】**  
-> 本项目所有机制均为**纯内存态运行**：**绝不刷写任何系统只读分区**（`/system`、`/vendor`、`/product`）、**绝不解锁 Bootloader**、**绝对不触发 Knox 物理熔断（0x0 状态恒久保持）**！日常重启后系统瞬间恢复 100% 官方原厂纯净状态，无任何持久化残留与保修风险。
+> ⚠️ **【核心安全边界：纯内存态临时 Root】**  
+> 本项目全部机制均为**纯内存态运行**：**绝不刷写系统只读分区**（`/system`、`/vendor`、`/product`）、**绝不解锁 Bootloader**、**保持 Knox `0x0` 不熔断**。完整重启后自动恢复原厂纯净状态。
 
 ---
 
-## 📱 机型适用范围与兼容性声明 (Compatibility Matrix)
+## 📱 机型与固件兼容性矩阵 (Compatibility Matrix)
 
-| 分级 | 设备型号 / 平台 | 固件 / SPL 基线 | 状态与支持承诺 |
+| 分级 | 设备 / 平台 | 固件 / SPL 基线 | 状态说明 |
 |---|---|---|---|
-| **Tier 1<br>（官方首发 / 深度实测）** | **Samsung Galaxy S23 Ultra**<br>(`SM-S9180`, 港版 / 国行同硬件) | **S9180ZHS8FZG1**<br>(One UI 8.5 / Android 16)<br>SPL: **2026-07-05** 及更早 | **100% 官方验证与深度支持**。<br>全链路经过 ADB 真机压测、KernelSU Manager v3.3.2 (32767) 兼容、大核调度亲和性与 WebUI 闭环验收。 |
-| **Tier 2<br>（社区实验 / 极客探索）** | **其他三星高通骁龙机型**<br>(如 S23/S23+、S24 系列、Z Fold/Flip 系列等) | 骁龙 8 Gen 2 / 8 Gen 3 平台<br>且 SPL ≤ 2026-07-05 | **理论相通，但不做任何可用性与稳定性保证**。<br>CVE-2026-43499 内核利用与 ksud late-load 机制在架构上通用，极客用户可自行尝试，但因 OEM 分区基址、内存映射及调度拓扑差异，**官方不提供测试与效果承诺，请自担风险**。 |
-| **Tier 3<br>（明确不支持 / 严禁尝试）** | **Exynos 猎户座芯片机型**<br>非三星厂商设备<br>**2026-08 及以后安全补丁固件** | 任意固件 | **完全不支持**。<br>2026-08 及以后的补丁已封堵 CVE-2026-43499；猎户座芯片内核结构与补丁逻辑完全不同，强行运行必将失败。 |
+| **Tier 1（官方深度实测）** | **Galaxy S23 Ultra**（`SM-S9180`，港版/国行） | **`S9180ZHS8FZG1`**（One UI 8.5 / Android 16，SPL **`2026-07-05`** 及更早） | **100% 实机验证与日常主力支持**。全链路通过符号硬门禁、`KernelSU v3.3.2 (32767)` 三端对齐及双模块闭环验收。 |
+| **研究阶段（脱离实机验证，未实刷）** | **Galaxy S23 Ultra**（`SM-S9180` `TGY`） | **`S9180ZHS8GZK4`**（One UI 9.0 / Android 17，SPL **`2026-11-05`**，Bit 8） | 本仓库原版 `GhostLock`（`CVE-2026-43499`）**已修复**；实锤 `DirtyFrag`（`CVE-2026-43284`）未修复。社区路线 `DirtyFrag v1.19 + diabl0w/KernelSU samsung-v2.2 (Enforcing)` 已通过脱离实机的符号/BTF/vermagic/主机测试，**尚未本机实刷**。详见 [2026-12-19 调研报告](docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)。 |
+| **明确不支持 / 严禁尝试** | Exynos 机型 / 非三星设备 / **2026-12 及以后补丁** | 任意 | `Dirty Wrap`（`CVE-2026-145930`）因 `# CONFIG_TLS is not set` **不可用**；勿运行来源不明且含后门/关 SELinux 的第三方 exploit。 |
 
-> 🔍 **真机核对方法**：手机进入「设置」→「关于手机」→「软件信息」，确认「型号名称为 SM-S9180」、「内核版本为 5.15」、「Android 安全补丁级别为 2026-07-05 或更早」。终端执行 `adb shell getprop ro.build.fingerprint` 应含 `S9180ZHS8FZG1`。
-
----
-
-## 📦 Releases
-
-### 🧩 MemTonic 深度调优模块 Releases（配套临时 Root 使用）
-
-MemTonic 是专门配套本临时 Root 环境运行的高性能 KernelSU 模块：开机/软重启后自动拉起，对前台渲染、相机硬件调度、系统核心堆异常、无障碍自愈进行静默守护，Root 失效后自动停止。
-
-> 💡 **安装提示**：模块需运行在临时 Root 会话中。请先安装并打开前置推荐 APK（[`rootmygalaxy-0.2.36-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332)）激活临时 Root，再于 KernelSU 管理器中刷入模块 ZIP。
-
-| MemTonic 版本 | 状态 | 核心亮点与适用人群 | 推荐度 |
-|---|---|---|:---:|
-| [`v2.0.1`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.1) | **正式最新版 (Latest)** | **里程碑升级：KernelSU 3.3.1 深度合规 + 极简双核心架构 + WebUI 8 项统计完全自愈**<br>① **架构精简收敛**：废除 4 个分散子守护，收敛为 `memtonic.sh`（主调度与系统核心守护）与 `fluency_shield.sh`（前台防掉帧护盾）；<br>② **卡片锁定自愈**：解决临时 Root 热刷入产生的孤儿 `update` 锁，修复卡片 Switch 置灰与按钮隐藏通病；<br>③ **WebUI 状态看板完全自愈**：修复 `mt_lib.sh` 在 source 下 `$0` 路径误算历史根因，模块 8 项核心统计实时精准呈现；<br>④ **相机与截屏硬件护航**：打开相机极速绑定骁龙 8 Gen 2 大核（CPU 4-7），彻底杜绝掉帧；截屏哨兵 0-fork 时间戳检测免扰；<br>⑤ **全生命周期零 drop_caches**：彻底移除盲丢缓存逻辑，保护应用热数据。 | 🌟🌟🌟🌟🌟<br>**全员首选** |
-| [`v1.13.20`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v1.13.20) | 历史稳定版 | FR-4 毒瘤检测全面恢复与全链路零 fork 极速重构。单次 awk 批量采集，活跃进程一级包名缓存，真机 5 轮扫描稳保 < 300ms 预算。 | 历史存档 |
-| [`v1.13.19`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v1.13.19) | 历史版本 | 外部审计 9 项修复：Tgid Tab 分隔符、cpuset 改 `cgroup.procs`、卸载清场补齐、renice 增量语义守卫。 | 历史存档 |
-| [`v1.13.18`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v1.13.18) | 历史版本 | FR-RN1 雷鸟后台治理首次启用 + WebUI 健康分首屏。 | 历史存档 |
+> **历史文档勘误**：早期报告曾误写 `FZG1` 无 KDP 写保护；经核对 `kernel.config` 与实机 `dmesg`，`FZG1` 与 `GZK4` 均启用 **`CONFIG_UH/RKP/KDP/KDP_CRED/KDP_NS=y`**。
 
 ---
 
-### 📱 RootMyGalaxy 前置临时 Root APK Releases
+## 📦 当前版本总览（Releases）
 
-| Release | 说明 | 内嵌 KernelSU 版本 | 适用人群 |
+> ⚠️ **发版标记约定**：本仓库同时托管双模块，`MemTonic` 保持 GitHub **`Latest`** 标记，发布 `netguard-v*` 时固定附加 `--latest=false`。
+
+| 组件 | 最新版本 | 发布日期 | 白话速览 + 核心技术亮点 |
 |---|---|---|---|
-| [`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) | **增强变体（最新推荐）** | 内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** | 配套最新 KernelSU Manager v3.3.2 使用，支持原生模块热安装与 late-load 优化（强烈推荐） |
-| [`v0.2.36-ksu331`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu331) | 历史增强变体 | 内嵌 KernelSU v3.3.1 (32680) | 配套 KernelSU Manager v3.3.1 使用 |
-| [`v0.2.36-ksu330`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu330) | 增强变体 | 内嵌 KernelSU v3.3.0 (32601) | 需要上一代 KSU 驱动环境者 |
-| [`v0.2.36-fzg1`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-fzg1) | 原版基线 | 内嵌 KernelSU v3.2.5 | 仅供基线对比 |
+| **RMG MemTonic** | [`v2.0.11 (vc81)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.11) **`Latest`** | 2026-12-17 | **息屏隐性耗电哨兵 + 双核心零 `drop_caches` 极简架构**：新增息屏空转（≥15% 单核持续 ≥10min）与高频 GPS 只读监测，自动识别三星 + NoActive“系统外衣冻结真空（`sys_exempt`）”并在 WebUI 首屏直出治理指引；同时集成 UFS 闪存护航（RAM Plus `writeback_limit=0`，0-fork 快路径）、`cpuctl cpu.shares` 梯度收敛、`vendor.cnss_diag` 静音、三段式 PerfHAL 自愈与只读温控护航。 |
+| **RMG NetGuard** | [`v3.3.2 (vc47)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.3.2) | 2026-12-19 | **零常驻 Shell DNS/路由护栏（10 项体检 + 一键修复）**：`v3.3.2` 根治软重启/升级 AGH `20261218` 后因过期 `agh.pid` 永久滞留 `fallback` 绕过态（4 级 `agh_pid()` 验活 + `ensure_agh_attached()` 自动补挂 v4/v6 + `manual_detach` 隔离），并修复 Android 16 裸 `ss -K` 触发的空指针 SIGSEGV 崩溃（限定 `-t -4/-6`）；集成 `pref 24500 nop` 锚点、`17500 → 24500` 防倒灌、Clash `sniffer/geosite:cn` 与 `mtalk.google.com` / `interface.bilibili.com` 白名单护栏。 |
+| **RootMyGalaxy APK** | [`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) | 2026-12-12 | 内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** 增强变体，支持原生模块热安装（`#3901`）、`init` mount namespace（`#4032`）与 `late-load` 稳定性强化（`#4048`）。仅适用于 `S9180ZHS8FZG1` 及更早补丁。 |
+
+完整历史记录见：
+- [`modules/rmg_memtonic/CHANGELOG.md`](modules/rmg_memtonic/CHANGELOG.md)
+- [`output/CHANGELOG.md`](output/CHANGELOG.md)（RMG NetGuard）
+- [Wiki · 版本记录](docs/wiki/Version-History.md) ｜ [Wiki · 常见问题](docs/wiki/Troubleshooting.md) ｜ [Wiki · 安全边界与架构](docs/wiki/Architecture.md)
 
 ---
 
-## 🛡️ MemTonic v2.0.1 核心技术架构
+## 🛡️ 双模块目录结构
 
-```
-rmg_memtonic/
-├── module.prop                  ← 模块声明（v2.0.1 / versionCode 71）
-├── customize.sh                 ← KernelSU 安装契约（run/ 用户配置热迁移，不触碰 webroot SELinux）
-├── hotinstall.sh                ← 免重启热安装与卡片状态自愈（自动清除孤儿 update 锁）
-├── service.sh                   ← 异步守护入口（带 disable/remove 状态自检）
-├── action.sh                    ← 管理器 [▶️] 操作按钮原生执行契约（校验双守护 PID 与系统堆）
-├── uninstall.sh                 ← 卸载清场与系统调度完整复原
-├── webroot/
-│   └── index.html               ← 现代自适应 WebUI 状态监控看板与控制面板
-└── scripts/
-    ├── mt_lib.sh                ← 公共函数库（0-fork 提取、8 项统计采集、系统核心堆只读探测）
-    ├── memtonic.sh              ← 调度主守护（内存压实、软重启自愈、无障碍自愈、高负荷熔断）
-    └── fluency_shield.sh        ← 前台防线守护（前台调度护盾、相机大核绑定、截屏免扰哨兵）
-```
-
-### 1. 启动与前台极致提权（Fluency Shield）
-- **前台焦点零延迟护航**：通过内核 `/proc/$pid/cpuset` 极速感知 `/top-app` 分组，赋予前台应用 UI/渲染线程 `-10` 绝对调度权；
-- **息屏省电短路**：息屏后自适应转入 20s 深度低功耗睡眠，自身 CPU 占有率压缩 90%+。
-
-### 2. 相机专属大核亲和（Camera Guard）
-- 针对 S23 Ultra 高负载计算摄影场景，当相机进程启动时，瞬时将 `cameraserver` 及相关 HAL 服务绑定至骁龙 8 Gen 2 大核心簇（CPU 4-7），杜绝 4K60FPS 录像或快速连拍时的卡顿与跳帧。
-
-### 3. 全生命周期零 `drop_caches` 铁律
-- 坚决杜绝粗暴丢缓存引发的整机冷启动雪崩。仅在息屏且 PSI 内存压力指标超标时进行温和内核内存压实，全面保护系统与常用应用的热缓存。
-
-### 4. 系统核心 Java 堆自愈与软重启守护
-- 纯内核只读监控 `system_server` 的 Dalvik 堆内存水位，彻底消除 Binder IPC 卡死导致的 Watchdog 重启；
-- 软重启（Soft Reboot）后 10 秒内自动自愈：重置状态门闩、自适应重新拉起无障碍服务（Accessibility Services）。
-
----
-
-## 📲 使用与升级指南
-
-### 首次安装与激活
-1. 在 Releases 中下载 `rootmygalaxy-0.2.36-ksu332.apk` 并安装至手机；
-2. 安装官方配套的 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
-3. 打开 RootMyGalaxy App，点击一键触发临时 Root；
-4. 打开 KernelSU Manager 确认显示为「工作中（越狱模式）」；
-5. 在 KernelSU 管理器中切至「模块」Tab，点击「安装模块」，选择下载的 `MemTonic-v2.0.1.zip`；
-6. 刷入完成后点击模块卡片的 WebUI 按钮 `[< >]`，即可直接查看实时状态面板与健康分！
-
-### 升级说明（免重启热升级）
-- 模块原生支持 **越狱模式热部署**：在 KernelSU 管理器中直接刷入新版本 ZIP，`hotinstall.sh` 会自动接管新旧进程切换、热合并文件并消除 `update` 锁，**完全无需重启手机**。
-
----
-
-## 🧾 二进制产物指纹与校验和
-
-### MemTonic-v2.0.1.zip（模块安装包）
 ```text
-MD5    : 15c5483820c1ea8fd48b9d5d60b2f836
-SHA256 : 6d01fc0034ea52bbc972b6e8c0938b1f0e8b8ecde6f2dedc7f393a1e650e67da
-大小   : 246,805 字节
-```
-
-### rootmygalaxy-0.2.36-ksu332.apk（最新前置推荐 APK）
-```text
-MD5    : 5d1b6c704de9e87cec68a5ba3e790665
-SHA256 : d8db856b178537c8763435cb1661f290b150da0dc0d0bc228240fedf16c8da4b
-大小   : 68,342,066 字节
-```
-
-### rootmygalaxy-0.2.36-ksu331.apk（上一代前置 APK）
-```text
-MD5    : b2ce7bcff966febe7e8965e25c243b0a
-SHA256 : b0bd6b5c2ac754efd04cd60e1d83bce438d57b313ebc78dbf7df00bd6e1fa167
-大小   : 68,178,226 字节
+modules/
+├── rmg_memtonic/                ← v2.0.11 (vc81)：双核心守护（零 drop_caches）
+│   ├── module.prop / customize.sh / hotinstall.sh / service.sh / action.sh / uninstall.sh
+│   ├── webroot/index.html       ← WebUI 看板（含息屏隐性耗电双告警卡）
+│   └── scripts/
+│       ├── mt_lib.sh            ← 0-fork 采集、zram_wbl 护航、温控/冻结真空判定
+│       ├── memtonic.sh          ← 主守护（息屏耗电哨兵、PerfHAL、cnss_diag、CFS 梯度）
+│       └── fluency_shield.sh    ← 前台防线（相机大核绑定、截屏避让、息屏收尾）
+└── rmg_netguard/                ← v3.3.2 (vc47)：0 常驻 Shell + 事件驱动 inotifyd
+    ├── module.prop / customize.sh / hotinstall.sh / service.sh / action.sh / uninstall.sh
+    ├── webroot/index.html       ← WebUI 10 项全栈体检 + 一键修复面板
+    └── scripts/
+        ├── netguard.sh          ← 核心规则/路由/补丁/doctor/repair 引擎（ASH_STANDALONE 隔离）
+        ├── on_agh.sh            ← AGH 生命周期与 history.log 防抖联动
+        └── on_clash.sh          ← Clash 配置/覆写变更防死锁补丁联动
 ```
 
 ---
 
-## ⚠️ 免责声明 (Disclaimer)
+## 📲 快速使用与升级
 
-1. 本项目基于公开的安全漏洞（CVE-2026-43499）研究与实现，仅供技术交流与设备所有者个人安全测试使用。
-2. 尽管内存态临时 Root 不会触碰设备闪存分区或 Knox 物理保险丝，但任何系统级调试与提权操作均存在潜在风险。作者不对因使用本工具导致的任何数据丢失、系统异常或设备故障承担法律责任。
-3. 请在操作前务必备份个人重要数据。请勿将本项目用于任何违法违规用途。
+1. （仅限 `S9180ZHS8FZG1` 及更早）安装 [`rootmygalaxy-0.2.36-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) 与官方 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
+2. 打开 RootMyGalaxy 一键激活临时 Root，确认 KernelSU 管理器显示「工作中（越狱模式）」；
+3. 在管理器「模块」页按需刷入 `MemTonic-v2.0.11.zip` 与 `rmg-netguard-v3.3.2.zip`（**支持 `v3.3.2` 原生免重启热安装**）；
+4. 点开各模块卡片 `[< >]` 按钮查看 WebUI：MemTonic 检查健康分与息屏哨兵，NetGuard 执行 10 项全栈体检（目标 `10/10` 正常）。
+
+> 详细排障与 One UI 9.0 升级前注意事项见 [Wiki · 安装与升级](docs/wiki/Installation.md) 与 [2026-12-19 调研报告](docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)。
 
 ---
 
-## 🙏 致谢 (Credits)
+## 🧾 最新产物校验指纹（SHA256）
 
-- [BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy) — 上游临时 Root 核心工程基线
-- [KernelSU](https://github.com/ReSukiSU/KernelSU) — 革命性的内核级 Root 解决方案
-- CVE-2026-43499 (GhostLock) 内核漏洞的研究者与发现团队
+| 产物 | 大小（字节） | SHA256 |
+|---|---:|---|
+| `MemTonic-v2.0.11.zip` | `132,136` | `d527482e565da1f3804d8f9f7893a608342d365214d9d159f15ffc5301cae7d3` |
+| `rmg-netguard-v3.3.2.zip` | `28,622` | `7e0fad76a51edd275e8ab0638bbc4e5a1385c1b472a896a05e598fe1c2551912` |
+| `rootmygalaxy-0.2.36-ksu332.apk` | `68,342,066` | `d8db856b178537c8763435cb1661f290b150da0dc0d0bc228240fedf16c8da4b` |
+| `ksud-dm3q-S9180ZHS8FZG1-332-kdp` | `5,420,920` | `f8d2c09d44cc2a609a04c3885cdbfcae63587f69470077f27cd5550dd42ccb0b` |
+| `android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-332.ko` | `507,272` | `6a14abfdec3f3e39bb2a1ac125721afefe5a52997adc47762a09905c2aca0253` |
+
+---
+
+## ⚠️ 免责声明与致谢
+
+- 本项目基于公开安全漏洞研究与学习交流使用，请操作前备份个人数据，勿用于违法用途。
+- 致谢：[BuSung-dev/Root-My-Galaxy](https://github.com/BuSung-dev/Root-My-Galaxy)、[KernelSU](https://github.com/tiann/KernelSU) / [ReSukiSU](https://github.com/ReSukiSU/KernelSU)、以及 `CVE-2026-43499` / `CVE-2026-43284` 研究者。

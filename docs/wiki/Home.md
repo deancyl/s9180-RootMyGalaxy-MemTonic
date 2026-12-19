@@ -1,28 +1,34 @@
-# RMG MemTonic Wiki
+# RootMyGalaxy · RMG MemTonic & NetGuard Wiki
 
-MemTonic 是配套 **RootMyGalaxy 临时 root 环境**使用的 KernelSU 模块：在临时 root 会话内做内存与异常守护，root 失效即自动停止，不做任何持久化改动。
+本 Wiki 配套 **Samsung Galaxy S23 Ultra（`SM-S9180`）免熔断临时 Root 套件**，覆盖：
+- **RootMyGalaxy `v0.2.36-ksu332`**：内嵌 KernelSU `v3.3.2 (32767 / UAPI v7)` 临时 Root 激活端；
+- **RMG MemTonic `v2.0.11 (vc81)`**：双核心、零 `drop_caches` 的性能 / 温控 / UFS 闪存 / 息屏隐性耗电守护模块；
+- **RMG NetGuard `v3.3.2 (vc47)`**：零常驻 Shell 的 DNS / 路由防倒灌 / AGH + Clash 协同护栏模块。
 
 ## 快速导航
 
 | 页面 | 内容 |
 |---|---|
-| [安装与升级](Installation) | 从零到运行的四步；升级与新代码生效方式 |
-| [常见问题](Troubleshooting) | root 丢失、模块不生效、WebUI 空白、软重启、staged rollback |
-| [版本记录](Version-History) | 各版本关键变更与缺口说明 |
-| [安全边界与工作原理](Architecture) | 模块会做什么、绝不做什么、为什么不能根治 |
+| [安装与升级](Installation) | `FZG1` 四步安装、`v3.3.2` 原生热升级与 One UI 9.0 (`GZK4`) 升级前警告 |
+| [常见问题与排障](Troubleshooting) | 2026-12-19 硬重启卡死/软重启卡顿、AGH `fallback`/`ss -K`、冻结真空、One UI 9 模块冲突 |
+| [版本记录](Version-History) | `MemTonic`、`NetGuard`、`RootMyGalaxy` 与 `GZK4` 调研完整时间线 |
+| [安全边界与工作原理](Architecture) | 双核心零 `drop_caches`、UFS 护航、NetGuard 路由架构、KDP 勘误与 CVE 状态表 |
 
-## 当前版本
+## 当前发布基线（2026-12-19）
 
-**v1.13.20 (vc60)**（2026-11-09）：外部复核收尾热修 + **FR-4 毒瘤检测全面恢复与全链路零 fork 极速重构**。详见 [Release](https://github.com/deancyl/s9180-rootmygalaxy/releases/tag/v1.13.20)。
+- **RMG MemTonic**：[`v2.0.11 (vc81)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.11)（`Latest`）— 息屏隐性耗电与“冻结真空”只读哨兵
+- **RMG NetGuard**：[`v3.3.2 (vc47)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.3.2)（`--latest=false`）— 自动脱离滞留 `fallback` + 兼容 AGH `20261218` + 修复 `ss -K` SIGSEGV
+- **RootMyGalaxy APK**：[`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) — 内嵌 `KernelSU v3.3.2 (32767 / UAPI v7)`（仅限 `S9180ZHS8FZG1` 及更早）
+- **最新调研进展**：[`2026-12-19` 硬重启卡死排查、Dirty Wrap 审计与 One UI 9.0 (`S9180ZHS8GZK4`) 脱离实机验证](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)
 
 ## 一分钟状态自检
 
 ```sh
+# 1. MemTonic 守护状态
 su -c 'sh /data/adb/modules/rmg_memtonic/scripts/memtonic.sh status'
+
+# 2. NetGuard 10 项全栈体检（只读）
+su -c '/system/bin/sh /data/adb/modules/rmg_netguard/scripts/netguard.sh doctor'
 ```
 
-或打开 KernelSU 管理器 → 模块 → RMG MemTonic → WebUI。首屏应看到三个状态胶囊：**保护 4/4 / 权限 正常 / 版本 v1.13.20**。
-
-## 一句话定位
-
-它不清理后台、不杀进程、不改系统设置——只做两件事：**按压力调整线程优先级**，以及**在系统内存濒危时尝试泄压并留下取证**。
+或在 KernelSU 管理器 →「模块」→ 点击对应卡片 `[< >]` 打开 WebUI 查看实时面板。
