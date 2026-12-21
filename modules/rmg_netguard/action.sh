@@ -17,7 +17,7 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v3.3.2}"
+_VER="${_VER:-v3.4.0}"
 
 echo "=========================================="
 echo "  RMG NetGuard ${_VER} 实时体检与自愈"
@@ -66,6 +66,7 @@ if [ -n "$JSON" ]; then
   UID0_RT=$(jget uid0_route)
   AGH_PID=$(jget agh_pid)
   AGH_PORT=$(jget agh_port)
+  AGH_PROF=$(jget agh_profile)
   INTEG=$(jget integ)
   PATCHED=$(jget patched)
   FB=$(jget fallback)
@@ -77,7 +78,7 @@ if [ -n "$JSON" ]; then
   echo "  * 53 端口劫持: $([ "$HIJACK" = "1" ] && echo '已挂载 (-> 5591)' || echo '已摘除 (直通)')"
   echo "  * 内核 -o tun+ 绕过: $([ "$BYPASS" = "1" ] && echo '已注入 (0ms 绕过)' || echo '未注入')"
   echo "  * AGH 防倒灌路由 (17500->24500 nop): $([ "$UID0_RT" = "1" ] && echo '已常驻 (Wi-Fi/纯5G 永不失效)' || echo '未启用')"
-  echo "  * AdGuardHome: $([ "${AGH_PID:-0}" != "0" ] && echo "PID $AGH_PID" || echo '未启动') / $([ "$AGH_PORT" = "1" ] && echo '5591监听中' || echo '离线')"
+  echo "  * AdGuardHome: $([ "${AGH_PID:-0}" != "0" ] && echo "PID $AGH_PID" || echo '未启动') / $([ "$AGH_PORT" = "1" ] && echo '5591监听中' || echo '离线') (纯UDP $([ "$AGH_PROF" = "relaxed" ] && echo '2.0s宽容' || echo '1.2s极速'))"
   if [ "$INTEG" = "on" ]; then
     echo "  * Clash 串联补丁: 已开启 (补丁:${PATCHED:-no}$([ "$FB" = "1" ] && echo ' · 当前熔断223.5.5.5' || echo ''))"
   else

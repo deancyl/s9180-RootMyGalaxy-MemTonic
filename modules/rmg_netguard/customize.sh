@@ -2,7 +2,7 @@
 # 纪律：绝不 exit / return，不强制覆写 webroot 的 SELinux 上下文，保障 WebUI 正常读取。
 
 _VER=$(grep '^version=' "$MODPATH/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v3.3.2}"
+_VER="${_VER:-v3.4.0}"
 
 ui_print "- RMG NetGuard ${_VER} (rmg_netguard)"
 ui_print "- 内核 -o tun+ 双轨分流 + 17500->24500 nop 私有锚点 + 双 inotifyd 联动"
@@ -30,7 +30,7 @@ _OLD_RUN="/data/adb/modules/rmg_netguard/run"
 _NEW_RUN="$MODPATH/run"
 if [ -d "$_OLD_RUN" ]; then
   ui_print "- 升级迁移: 保留用户配置与备份"
-  for _f in mode integration events.log fallback; do
+  for _f in mode integration agh_profile events.log fallback; do
     if [ -f "$_OLD_RUN/$_f" ]; then
       cp -a "$_OLD_RUN/$_f" "$_NEW_RUN/$_f" 2>/dev/null \
         && ui_print "  已迁移: $_f"

@@ -2,6 +2,30 @@
 
 ---
 
+## RMG NetGuard v3.4.0 (vc48) — WebUI 全能运维升级（AGH 直控 / 1.2s·2.0s 档位 / 快捷白名单 / 日志遥测）与离线熔断误报修复（2026-12-21）
+
+### 白话速览（你实际会感受到的变化）
+- **在 NetGuard WebUI 里就能直接开关/重启 AdGuardHome**：以前临时关掉 AGH 排障后，想重新打开还得切去 AGH 模块或敲命令；现在 NetGuard 面板直接提供「启动/重启 AGH」和「停止 AGH」按钮，启动后会自动把广告过滤和 Clash 串联全部接回来，关掉时也会自动切到 `223.5.5.5` 防断网。
+- **遇到误拦域名（公司 Wi-Fi / 小程序等）不用再一刀切关掉整个 AGH**：WebUI 新增「AGH 域名快捷白名单」卡片，输入域名点一下「放行」就能直接加入白名单并自动生效（B 站和 Google FCM 推送的关键白名单受内置保护防误删）。
+- **弱 Wi-Fi 下可一键切到「2.0s 弱网宽容」纯 UDP 档位**：日常保持默认的 `1.2s` 极速纯 UDP；如果遇到波动较大的公共/公司 Wi-Fi，点一下即可切到 `2.0s` 宽容档（依然低于系统超时红线、坚决不用易卡死的 DoH），减少无谓超时。
+- **排障不再盲盒，也消除了假红牌**：WebUI 新增第 11 项体检（自动统计近期超时和 TUN 倒灌）以及折叠式「事件与异常日志」面板，并配了「刷新连接 (清僵死)」按钮；同时修复了此前关掉 AGH 时体检会误报 Clash 补丁“漂移异常”的假警报。
+
+### 技术细节与修复清单
+- **修复 AGH 离线合法熔断态（`fallback=1`）下的体检与状态误报**：
+  - `is_profile_patched [expected_ns]` 支持按期望 DNS（在线 `127.0.0.1:5591` / 离线熔断 `223.5.5.5`）校验；`do_doctor()` 第 6 项在 `port_ok=0 && -f "$FLAG_FB"` 且配置合规指向 `223.5.5.5` 时准确降级为 `warn`（“AGH 离线，已自动熔断回退 223.5.5.5 防断网”），`do_status()` 同步返回 `patched="yes"` 消除 WebUI 误显 `待注入`。
+- **多 VPN TUN 倒灌防御与僵死连接清理（`flush_conn`）**：
+  - 针对实机日志中切换 FlClash 等客户端时出现的 `198.18.0.1` 源 IP 超时，扩展 `flush_stale_agh_tun_sockets()` 覆盖 `172.19.x` 与 `198.18.x`（含 IPv4-mapped IPv6），严格保持 `ss -H -K -t -4/-6 -n` 防止 Android 16 `ss` 空指针 SIGSEGV；新增 `flush_conn` 指令并在 WebUI 提供「刷新连接 (清僵死)」按钮。
+- **AGH 生命周期直控与零锁泄漏（`agh_start` / `agh_stop` / `agh_restart`）**：
+  - 抽象 `_agh_ctl_cmd` 统一兼容 `AGH 20261218`（`tool.sh`）与 `aghctl` 双架构，全链路强制附加 `</dev/null >/dev/null 2>&1 9>&-` 杜绝 `flock` fd 9 继承死锁；启动前校验 `/data/adb/modules/AdGuardHome/disable`，启停后在同锁内同步执行 `sync_all` 保障自动脱离 `fallback` 与 v4/v6 劫持立即一致。
+- **纯 UDP 两档上游策略联动（`set_upstream fast|relaxed`）**：
+  - 持久化 `$RUN/agh_profile`（`fast=1.2s` / `relaxed=2.0s`，纳入 `customize.sh` 升级迁移），与 `agh_yaml_audit_upstream()` 和 `agh_yaml_repair()` 100% 联动一致；重启 AGH 后同步执行 `sync_all`，消除 WebUI 紧接体检时的 `tun+` 瞬态闪烁。
+- **AGH 域名快捷白名单（`wl_list` / `wl_add` / `wl_del`）与双重安全防御**：
+  - 前后端双重正则/字符集校验（仅 `[A-Za-z0-9._-]`），阻断命令注入与非法 YAML；内置保护 `interface.bilibili.com` 与 `mtalk.google.com` 不可删除；写入前备份至 `/data/local/tmp/AdGuardHome.yaml.netguard.bak` 并采用 `cat "$tmp" > "$AGH_YAML"` 原地覆写，严格保留 `root:net_raw 0600` 属主与权限。
+- **新增第 11 项体检 `agh_log_audit()` 与折叠日志面板 `log_panel`**：
+  - 仅扫描 `/data/adb/agh/bin.log` 尾 1000 行（毫秒级只读），实时感知 UDP 超时爆发与 `172.19.x` / `198.18.x` TUN 倒灌；WebUI 使用原生 `<details>` 按需拉取最近 20 条 `events.log` 与 10 条 AGH 错误摘要，纯 ES5 语法并全按钮纳入 `setB()` 互斥锁。
+
+---
+
 ## RMG NetGuard v3.3.2 (vc47) — 修复软重启/AGH `20261218` 滞留 `fallback` 与 `ss -K` 空指针 SIGSEGV 崩溃（2026-12-19）
 
 ### 白话速览（你实际会感受到的变化）

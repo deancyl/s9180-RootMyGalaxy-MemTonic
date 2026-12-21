@@ -11,8 +11,9 @@ body{background:#121417;color:#d7dce2;font:14px/1.5 -apple-system,sans-serif;pad
 .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #232931}
 h1{font-size:15px;color:#fff}.ver{font-size:12px;color:#7d8792}
 .alert{display:none;background:#3b2a12;border:1px solid #854d0e;color:#fde68a;border-radius:8px;padding:8px 10px;margin-bottom:9px;font-size:12px;line-height:1.45}
+.alert-info{background:#172536;border-color:#1e4976;color:#bae6fd}
 .card{background:#1a1e24;border:1px solid #28303b;border-radius:8px;padding:9px 11px;margin-bottom:9px}
-.card-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.card-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px}
 .card h2{font-size:12px;color:#8b99a8}
 .row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;gap:8px}
 .row span{color:#9aa7b5;font-size:13px}
@@ -31,13 +32,25 @@ button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 .btn-ac{border-color:#1e4976;color:#7dd3fc}
 .btn-fix{background:#143826;border-color:#1f6f47;color:#6ee7b7;font-weight:600}
 .btn-fix:active{background:#194a32}
-.log{background:#15181c;border:1px solid #252c36;border-radius:6px;padding:7px;font:11px/1.35 monospace;color:#94a3b8;white-space:pre-wrap;word-break:break-all;max-height:130px;overflow-y:auto}
+.btn-warn{border-color:#854d0e;color:#fde68a}
+.btn-sm{padding:4px 9px;font-size:11.5px}
+.wl-bar{display:flex;gap:6px;margin-bottom:7px}
+.wl-bar input{flex:1;min-width:0;background:#12161b;border:1px solid #334050;border-radius:6px;padding:7px 9px;color:#e2e8f0;font-size:12.5px;outline:none}
+.wl-bar input:focus{border-color:#38bdf8}
+.wl-tags{display:flex;flex-wrap:wrap;gap:6px}
+.wl-tag{display:inline-flex;align-items:center;gap:5px;background:#232a34;border:1px solid #313b49;border-radius:5px;padding:3px 7px;font-size:11.5px;color:#cbd5e1}
+.wl-tag.bi{background:#152a24;border-color:#1f513b;color:#86efac}
+.wl-del{background:transparent;border:none;color:#f87171;padding:0 2px;font-size:13px;line-height:1;font-weight:700}
+details.card summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8b99a8;font-weight:600}
+details.card summary::-webkit-details-marker{display:none}
+.log{background:#15181c;border:1px solid #252c36;border-radius:6px;padding:7px;font:11px/1.35 monospace;color:#94a3b8;white-space:pre-wrap;word-break:break-all;max-height:170px;overflow-y:auto}
 .tip{color:#64748b;font-size:11px;text-align:center}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.3.2</span></div>
+<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.4.0</span></div>
 <div id="stale_banner" class="alert">⚠️ 检测到磁盘上的 Clash 补丁新于当前运行中的 Clash 进程，请手动关开一次 Clash 以加载最新防断网配置。</div>
+<div id="agh_off_banner" class="alert alert-info">ℹ️ AdGuardHome 当前未运行（广告过滤已暂停，Clash 已自动熔断至 223.5.5.5 防断网）；可点击下方「启动 AGH」一键恢复。</div>
 <div class="card">
 <div class="card-hdr"><h2>实时运行拓扑</h2><span id="top_tag"></span></div>
 <div class="row"><span>守卫模式</span><b id="m1"><span class="badge b-mut">读取中…</span></b></div>
@@ -45,10 +58,11 @@ button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 <div class="row"><span>53 端口劫持</span><b id="m3"><span class="badge b-mut">--</span></b></div>
 <div class="row"><span>AGH 防倒灌路由</span><b id="m6"><span class="badge b-mut">--</span></b></div>
 <div class="row"><span>AdGuardHome</span><b id="m4"><span class="badge b-mut">--</span></b></div>
+<div class="row"><span>AGH 上游档位</span><b id="m7"><span class="badge b-mut">--</span></b></div>
 <div class="row"><span>Clash 串联补丁</span><b id="m5"><span class="badge b-mut">--</span></b></div>
 </div>
 <div class="card">
-<div class="card-hdr"><h2>全栈坑点体检 & 一键修复 (10项)</h2><span id="doc_sum"><span class="badge b-mut">待检</span></span></div>
+<div class="card-hdr"><h2>全栈坑点体检 & 一键修复 (11项)</h2><span id="doc_sum"><span class="badge b-mut">待检</span></span></div>
 <div class="grid" style="margin-bottom:6px">
 <button id="b_fix" class="btn-fix" onclick="actRepair()">一键全栈修复</button>
 <button id="b_doc" class="btn-ac" onclick="loadDoctor()">重新体检</button>
@@ -60,17 +74,34 @@ button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 <button id="b2" onclick="actHijack()">劫持挂摘</button>
 <button id="b3" onclick="actInteg()">串联补丁</button>
 <button id="b4" class="btn-ac" onclick="refreshAll()">刷新状态</button>
+<button id="b_agh_go" class="btn-fix" onclick="actAghGo()">启动 AGH</button>
+<button id="b_agh_stop" class="btn-warn" onclick="actAghStop()">停止 AGH</button>
+<button id="b_up" class="btn-ac" onclick="actUpstream()">切换上游档位</button>
+<button id="b_flush" onclick="actFlush()">刷新连接 (清僵死)</button>
 </div>
+<div class="card">
+<div class="card-hdr"><h2>AGH 域名快捷白名单 (防误拦)</h2><span id="wl_cnt" class="ver">--</span></div>
+<div class="wl-bar">
+<input id="wl_in" type="text" placeholder="输入域名如 cmb-oa.wifi.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button id="b_wl_add" class="btn-ac btn-sm" onclick="actWlAdd()">放行</button>
+</div>
+<div id="wl_list" class="wl-tags"><span class="d-desc">读取中…</span></div>
+</div>
+<details id="log_det" class="card" ontoggle="onLogToggle()">
+<summary><span>事件与异常日志 (按需加载)</span><button id="b_log" class="btn-ac btn-sm" onclick="event.stopPropagation();loadLogPanel()">刷新日志</button></summary>
+<div id="panel_log" class="log" style="margin-top:7px">展开后将拉取最近 20 条 NetGuard 事件与 10 条 AGH 错误摘要…</div>
+</details>
 <div class="card">
 <div class="card-hdr"><h2>控制台响应</h2></div>
 <div id="log_out" class="log">正在连接 KernelSU Bridge…</div>
 </div>
-<div class="tip">内核 0ms 双轨分流 · 17500→24500 nop 私有锚点 · 纯UDP 1.2s 对齐3s红线 · 双 inotifyd 联动</div>
+<div class="tip">内核 0ms 双轨分流 · 17500→24500 nop 锚点 · 纯UDP 1.2s/2.0s 档位 · 双 inotifyd 联动</div>
 <script>
 var SCRIPT='/system/bin/sh /data/adb/modules/rmg_netguard/scripts/netguard.sh ';
-var curStatus=null,busy=false;
+var curStatus=null,busy=false,logLoaded=false;
+var ALL_BTNS=['b1','b2','b3','b4','b_fix','b_doc','b_agh_go','b_agh_stop','b_up','b_flush','b_wl_add','b_log'];
 function $(i){return document.getElementById(i);}
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function log(m){$('log_out').textContent='['+new Date().toLocaleTimeString()+'] '+m;}
 function execCmd(c,cb,ms){
 var d=false,t=null;
@@ -81,7 +112,17 @@ window[n]=function(r,o,e){try{delete window[n];}catch(x){}f(r||0,o||'',e||'');};
 t=setTimeout(function(){try{delete window[n];}catch(x){}f(-2,'','Bridge 超时');},ms||15000);
 try{ksu.exec(c,'{}',n);}catch(e){if(d)return;try{delete window[n];}catch(x){}try{f(0,ksu.exec(c)||'','');}catch(x){f(-1,'',String(x));}}
 }
-function setB(d){['b1','b2','b3','b4','b_fix','b_doc'].forEach(function(i){var b=$(i);if(b)b.disabled=d;});}
+function syncDynamicDisabled(){
+if(busy||!curStatus)return;
+var ok=curStatus.agh_pid&&String(curStatus.agh_pid)!=='0'&&curStatus.agh_port===1;
+var stBtn=$('b_agh_stop');if(stBtn)stBtn.disabled=!ok;
+}
+function setB(d){
+ALL_BTNS.forEach(function(i){var b=$(i);if(b)b.disabled=d;});
+var dels=document.querySelectorAll('.wl-del');
+for(var i=0;i<dels.length;i++)dels[i].disabled=d;
+if(!d)syncDynamicDisabled();
+}
 function parseLastJson(o){var l=o.trim().split('\n');for(var i=l.length-1;i>=0;i--){if(l[i].trim().indexOf('{')===0)return JSON.parse(l[i].trim());}throw new Error('无有效 JSON');}
 function render(s){
 curStatus=s;if(s.version)$('ui_ver').textContent=s.version;var a=s.mode==='auto';
@@ -92,14 +133,21 @@ $('m2').innerHTML='<span class="badge '+(v?'b-info':'b-mut')+'">'+(v?'活跃 ('+
 var h=s.hijack===1,tb=s.tun_bypass===1;
 $('m3').innerHTML='<span class="badge '+(h?(tb?'b-ok':'b-warn'):'b-mut')+'">'+(h?('已挂载 (-> 5591)'+(tb?' · tun+豁免':' · 缺tun+')):'已摘除 (直通)')+'</span>';
 $('b2').textContent=h?'手动摘除劫持':'手动挂载劫持';
-var ok=s.agh_pid&&s.agh_pid!=='0'&&s.agh_port===1;
+var ok=s.agh_pid&&String(s.agh_pid)!=='0'&&s.agh_port===1;
 var u0=s.uid0_route===1;
 $('m6').innerHTML='<span class="badge '+(u0?'b-ok':(a?'b-warn':'b-mut'))+'">'+(u0?'17500→24500 nop 已常驻':(a?'未注入 (有倒灌风险)':'观测模式未启用'))+'</span>';
-$('m4').innerHTML='<span class="badge '+(ok?'b-ok':'b-risk')+'">'+(s.agh_pid!=='0'?'PID '+esc(s.agh_pid):'未启动')+' / '+(s.agh_port===1?'5591监听':'离线')+'</span>';
+$('m4').innerHTML='<span class="badge '+(ok?'b-ok':'b-risk')+'">'+(String(s.agh_pid)!=='0'?'PID '+esc(s.agh_pid):'未启动')+' / '+(s.agh_port===1?'5591监听':'离线')+(s.agh_disabled===1?' [KSU已禁用]':'')+'</span>';
+var rel=s.agh_profile==='relaxed';
+$('m7').innerHTML='<span class="badge '+(rel?'b-info':'b-ok')+'">'+(rel?'纯UDP 2.0s (弱网宽容)':'纯UDP 1.2s (极速默认)')+'</span>';
+$('b_up').textContent=rel?'切至 1.2s 极速':'切至 2.0s 宽容';
+$('b_agh_go').textContent=ok?'重启 AGH':'启动 AGH';
 var on=s.integ==='on',fb=s.fallback===1,st=s.clash_stale===1;
-$('m5').innerHTML='<span class="badge '+(on?(fb||st?'b-warn':'b-ok'):'b-mut')+'">'+(on?('已开启'+(s.patched==='yes'?'·已补丁':'·待注入')+(fb?' [熔断223]':'')+(st?' [需重启Clash]':'')):'已关闭')+'</span>';
+var pTag=fb?(s.patched==='yes'?'·熔断223':'·熔断待修'):(s.patched==='yes'?'·已补丁':'·待注入');
+$('m5').innerHTML='<span class="badge '+(on?(fb||st?'b-warn':'b-ok'):'b-mut')+'">'+(on?('已开启'+pTag+(st?' [需重启Clash]':'')):'已关闭')+'</span>';
 $('b3').textContent=on?'还原 Clash 补丁':'开启 Clash 串联';
 $('stale_banner').style.display=st?'block':'none';
+$('agh_off_banner').style.display=(!ok&&s.agh_disabled!==1)?'block':'none';
+syncDynamicDisabled();
 }
 function renderDoctor(d){
 var sumEl=$('doc_sum');
@@ -114,15 +162,29 @@ h+='<div class="d-item"><div class="d-top"><span class="d-title">'+esc(it.title)
 });
 $('doc_list').innerHTML=h||'<div class="d-desc">无体检项</div>';
 }
+function renderWhitelist(items){
+$('wl_cnt').textContent=(items?items.length:0)+' 项';
+if(!items||!items.length){$('wl_list').innerHTML='<span class="d-desc">暂无白名单项</span>';return;}
+var h='';
+items.forEach(function(it){
+if(it.builtin===1){
+h+='<span class="wl-tag bi">'+esc(it.domain)+' <small>内置</small></span>';
+}else{
+h+='<span class="wl-tag">'+esc(it.domain)+'<button class="wl-del" title="移除" onclick="actWlDel(\''+esc(it.domain)+'\')">×</button></span>';
+}
+});
+$('wl_list').innerHTML=h;
+if(busy)setB(true);
+}
 function loadStatus(cb){
 execCmd(SCRIPT+'status',function(r,o,e){
 if(r!==0){log('读取失败: '+(e||o));if(cb)cb(false);return;}
-try{var s=parseLastJson(o);render(s);log('已刷新 (PID '+s.agh_pid+', mode='+s.mode+', uid0='+s.uid0_route+')');if(cb)cb(true);}catch(x){log('JSON错误: '+x);if(cb)cb(false);}
+try{var s=parseLastJson(o);render(s);log('已刷新 (PID '+s.agh_pid+', mode='+s.mode+', up='+s.agh_profile+')');if(cb)cb(true);}catch(x){log('JSON错误: '+x);if(cb)cb(false);}
 });
 }
 function loadDoctor(cb){
 if(busy&&!cb)return;
-var own=!cb;if(own){busy=true;setB(true);log('正在执行全栈 10 项坑点体检…');}
+var own=!cb;if(own){busy=true;setB(true);log('正在执行全栈 11 项坑点体检…');}
 execCmd(SCRIPT+'doctor',function(r,o,e){
 if(own){busy=false;setB(false);}
 if(r!==0){$('doc_sum').innerHTML='<span class="badge b-risk">体检失败</span>';log('体检失败: '+(e||o));if(cb)cb();return;}
@@ -130,12 +192,28 @@ try{var d=parseLastJson(o);renderDoctor(d);if(own)log('体检完成: 正常 '+d.
 if(cb)cb();
 },20000);
 }
+function loadWhitelist(cb){
+execCmd(SCRIPT+'wl_list',function(r,o,e){
+if(r===0){try{var d=parseLastJson(o);renderWhitelist(d.items||[]);}catch(x){$('wl_list').innerHTML='<span class="d-desc">解析失败</span>';}}
+else{$('wl_list').innerHTML='<span class="d-desc">无法读取白名单</span>';}
+if(cb)cb();
+});
+}
+function loadLogPanel(){
+if(busy)return;
+busy=true;setB(true);$('panel_log').textContent='正在拉取最新事件与错误摘要…';
+execCmd(SCRIPT+'log_panel',function(r,o,e){
+busy=false;setB(false);logLoaded=true;
+$('panel_log').textContent=(r===0?(o||'(无输出)'):('读取失败: '+(e||o))).trim();
+},15000);
+}
+function onLogToggle(){if($('log_det').open&&!logLoaded)loadLogPanel();}
 function refreshAll(){
 if(busy)return;busy=true;setB(true);
-loadStatus(function(){loadDoctor(function(){busy=false;setB(false);});});
+loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
 }
 function actRepair(){
-if(busy)return;busy=true;setB(true);log('正在执行一键全栈修复（含路由/劫持/监听器/AGH上游与B站·FCM白名单/Clash补丁）…');
+if(busy)return;busy=true;setB(true);log('正在执行一键全栈修复（含路由/劫持/监听器/AGH上游与白名单/Clash补丁）…');
 execCmd(SCRIPT+'repair',function(r,o,e){
 if(r!==0){busy=false;setB(false);log('一键修复失败: '+(e||o));return;}
 try{
@@ -146,19 +224,63 @@ else msg+=' (当前全栈状态均已合规，无需改动)';
 if(res.need_clash_restart===1)msg+='\n⚠️ 请手动关开一次 Clash 以加载最新内存配置';
 log(msg);
 }catch(x){log('修复完成: '+(o||'').trim());}
-loadStatus(function(){loadDoctor(function(){busy=false;setB(false);});});
+loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
 },30000);
 }
-function run(name,sub){
+function run(name,sub,ms){
 if(busy)return;busy=true;setB(true);log('执行: '+name+'…');
 execCmd(SCRIPT+sub,function(r,o,e){
 log(name+' 完成: '+(o||'').trim()+(e?' ('+e.trim()+')':''));
 loadStatus(function(){loadDoctor(function(){busy=false;setB(false);});});
-});
+},ms||15000);
 }
 function actMode(){if(!curStatus){refreshAll();return;}run('切换模式',curStatus.mode==='auto'?'mode_obs':'mode_auto');}
 function actHijack(){if(!curStatus){refreshAll();return;}run('变更劫持',curStatus.hijack===1?'detach':'attach');}
 function actInteg(){if(!curStatus){refreshAll();return;}run('Clash补丁',curStatus.integ==='on'?'integ_off':'integ_on');}
+function actAghGo(){
+if(!curStatus){refreshAll();return;}
+var ok=curStatus.agh_pid&&String(curStatus.agh_pid)!=='0'&&curStatus.agh_port===1;
+run(ok?'重启 AdGuardHome':'启动 AdGuardHome',ok?'agh_restart':'agh_start',30000);
+}
+function actAghStop(){
+if(!curStatus){refreshAll();return;}
+run('停止 AdGuardHome (自动熔断防断网)','agh_stop',25000);
+}
+function actUpstream(){
+if(!curStatus){refreshAll();return;}
+var next=curStatus.agh_profile==='relaxed'?'fast':'relaxed';
+run('切换AGH上游至 '+(next==='relaxed'?'2.0s 弱网宽容':'1.2s 极速'),'set_upstream '+next,30000);
+}
+function actFlush(){run('刷新路由并清理僵死 TUN 连接','flush_conn',15000);}
+function actWlAdd(){
+if(busy)return;
+var dom=($('wl_in').value||'').trim().toLowerCase();
+if(!/^[a-z0-9]([a-z0-9._-]{1,126}[a-z0-9])?$/.test(dom)||dom.indexOf('.')<1||dom.indexOf('..')>=0){
+log('域名格式非法，请输入如 cmb-oa.wifi.com');return;
+}
+busy=true;setB(true);log('正在放行域名 '+dom+' 并重载 AGH…');
+execCmd(SCRIPT+'wl_add '+dom,function(r,o,e){
+try{
+var res=parseLastJson(o);
+if(res.ok){$('wl_in').value='';log(res.already?'域名 '+dom+' 已在白名单中':'已放行 '+dom+(res.restarted?' (AGH 已重启生效)':' (AGH 离线，下次启动生效)'));}
+else{log('放行失败: '+(res.err||o));}
+}catch(x){log('放行结果: '+(o||e));}
+loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
+},30000);
+}
+function actWlDel(dom){
+if(busy)return;
+if(!/^[a-z0-9]([a-z0-9._-]{1,126}[a-z0-9])?$/.test(dom)){log('非法域名');return;}
+busy=true;setB(true);log('正在移除白名单 '+dom+' 并重载 AGH…');
+execCmd(SCRIPT+'wl_del '+dom,function(r,o,e){
+try{
+var res=parseLastJson(o);
+if(res.ok){log('已移除 '+dom+(res.restarted?' (AGH 已重启生效)':''));}
+else{log('移除失败: '+(res.err||o));}
+}catch(x){log('移除结果: '+(o||e));}
+loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
+},30000);
+}
 refreshAll();
 </script>
 </body>

@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# RMG NetGuard v3.3.2 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration & One-Click Doctor/Repair
-# 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP, 0 AGH config edits.
+# RMG NetGuard v3.4.0 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration, AGH Control & 11-Item Doctor/Repair
+# 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
   export _RMG_MKSH=1
@@ -21,6 +21,7 @@ RUN="$MODDIR/run"
 BKDIR="$RUN/backups"
 MODE_FILE="$RUN/mode"          # auto | observe
 INTEG_FILE="$RUN/integration"  # on | off
+AGH_PROFILE_FILE="$RUN/agh_profile" # fast (1.2s) | relaxed (2.0s)
 LOG_FILE="$RUN/events.log"
 FLAG_FB="$RUN/fallback"
 FLAG_MANUAL_DETACH="$RUN/manual_detach"
@@ -98,6 +99,16 @@ integ_get() {
   local i=""
   [ -r "$INTEG_FILE" ] && read -r i < "$INTEG_FILE" 2>/dev/null
   [ "$i" = "on" ] && echo "on" || echo "off"
+}
+
+agh_profile_get() {
+  local p=""
+  [ -r "$AGH_PROFILE_FILE" ] && read -r p < "$AGH_PROFILE_FILE" 2>/dev/null
+  [ "$p" = "relaxed" ] && echo "relaxed" || echo "fast"
+}
+
+agh_target_timeout() {
+  [ "$(agh_profile_get)" = "relaxed" ] && echo "2.0s" || echo "1.2s"
 }
 
 vpn_up() {
@@ -238,24 +249,28 @@ ensure_agh_direct_route() {
   [ "$changed" = "1" ] && flush_stale_agh_tun_sockets
 }
 
-# 精准清理 AGH 在并发冷启动窗口内错绑到 172.19.x (tun0) 的旧 TCP 长连接（绝不误伤其他进程）
+# 精准清理 AGH 在并发冷启动或多 VPN 切换窗口内错绑到 172.19.x / 198.18.x (tun0) 的旧 TCP 长连接（绝不误伤其他进程）
 # 必须显式限定 -t -4/-6 -n：Android 内置 iproute2-ss171113 在缺省 -t 时会遍历 AF_UNIX 套接字并对 -K 触发空指针 SIGSEGV
+LAST_FLUSH_KILLED=0
+LAST_FLUSH_FAILED=0
 flush_stale_agh_tun_sockets() {
+  LAST_FLUSH_KILLED=0
+  LAST_FLUSH_FAILED=0
   command -v ss >/dev/null 2>&1 || return 0
   local p pairs pair lip lport fam_flag out killed=0 failed=0
   p=$(agh_pid)
   [ "$p" != "0" ] || return 0
-  pairs=$(ss -Htnp 2>/dev/null | grep "pid=${p}," | awk '$4 ~ /^(172\.19\.|\[?::ffff:172\.19\.)/ {print $4}')
+  pairs=$(ss -Htnp 2>/dev/null | grep "pid=${p}," | awk '$4 ~ /^((172\.19\.|198\.18\.)|\[?::ffff:(172\.19\.|198\.18\.))/ {print $4}')
   [ -n "$pairs" ] || return 0
   for pair in $pairs; do
     lport="${pair##*:}"
     lip="${pair%:*}"
     case "$lport" in ''|*[!0-9]*) continue ;; esac
     case "$lip" in
-      172.19.*)
+      172.19.*|198.18.*)
         fam_flag="-4"
         ;;
-      \[::ffff:172.19.*\]|::ffff:172.19.*)
+      \[::ffff:172.19.*\]|::ffff:172.19.*|\[::ffff:198.18.*\]|::ffff:198.18.*)
         lip="${lip#\[}"
         lip="${lip%\]}"
         lip="[$lip]"
@@ -272,6 +287,8 @@ flush_stale_agh_tun_sockets() {
       failed=$(( failed + 1 ))
     fi
   done
+  LAST_FLUSH_KILLED="$killed"
+  LAST_FLUSH_FAILED="$failed"
   if [ "$killed" -gt 0 ]; then
     log_ev "RULE" "flushed $killed stale AGH tun0 TCP socket(s) (PID $p)"
   elif [ "$failed" -gt 0 ]; then
@@ -759,13 +776,14 @@ patch_clash() {
 }
 
 is_profile_patched() {
+  local exp_ns="${1:-$NS5591}"
   active_profile || return 1
   grep -q "$PATCH_MARKER" "$CFG" 2>/dev/null || return 1
   grep -qE "^dns:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
   grep -qE "^sniffer:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
   awk '/^sniffer:[[:space:]]*(#.*)?$/{f=1;next} /^[A-Za-z0-9_-]+:/{f=0} f && /override-destination:[[:space:]]*true/{exit 1}' "$CFG" 2>/dev/null || return 1
   if grep -qE "^[[:space:]]*nameserver:" "$CFG" 2>/dev/null; then
-    grep -q "$NS5591" "$CFG" 2>/dev/null || return 1
+    grep -q "$exp_ns" "$CFG" 2>/dev/null || return 1
   fi
   for _fpat in \
     "geosite:private" \
@@ -780,7 +798,7 @@ is_profile_patched() {
     grep -qE "$_fpat" "$CFG" 2>/dev/null || return 1
   done
   if [ -f "$META_OVERRIDE" ]; then
-    grep -q "$NS5591" "$META_OVERRIDE" 2>/dev/null || return 1
+    grep -q "$exp_ns" "$META_OVERRIDE" 2>/dev/null || return 1
     grep -qE "dot\.sb|dns\.google|1\.1\.1\.1" "$META_OVERRIDE" 2>/dev/null && return 1
   fi
   grep -v '^[[:space:]]*#' "$CFG" 2>/dev/null | grep -qE "(https://(dns\.cloudflare\.com|1\.1\.1\.1|1\.0\.0\.1|dns\.google|8\.8\.8\.8|8\.8\.4\.4)/dns-query|tls://(dns\.cloudflare\.com|1\.1\.1\.1|dns\.google))" && return 1
@@ -950,10 +968,12 @@ clash_is_stale() {
   return 1
 }
 
-# 核心 4：AGH 上游配置体检与一键修复（对齐 Android 16 netd 3s 红线：纯 UDP 并行 + 1.2s 超时 + B站 interface.bilibili.com 放行）
+# 核心 4：AGH 上游配置体检与一键修复（纯 UDP 并行 + 档位联动：fast=1.2s / relaxed=2.0s + B站/FCM 白名单放行）
 agh_yaml_audit_upstream() {
   [ -r "$AGH_YAML" ] || { echo "skip|未检测到 AdGuardHome.yaml"; return 0; }
-  awk '
+  local prof
+  prof=$(agh_profile_get)
+  awk -v prof="$prof" '
     BEGIN { in_dns=0; st=""; mode=""; timeout=""; has_doh=0; up_cnt=0; fb_cnt=0 }
     /^dns:[[:space:]]*(#.*)?$/ { in_dns=1; next }
     /^[A-Za-z0-9_-]+:/ { in_dns=0; st="" }
@@ -978,24 +998,32 @@ agh_yaml_audit_upstream() {
       next
     }
     END {
-      t_ok=0
+      t_ok=0; t_sec=-1
       if (timeout ~ /^[0-9]+(\.[0-9]+)?s$/) {
-        tv=timeout; sub(/s$/, "", tv)
-        if (tv + 0 > 0 && tv + 0 <= 1.5) t_ok=1
+        tv=timeout; sub(/s$/, "", tv); t_sec=tv + 0
       } else if (timeout ~ /^[0-9]+ms$/) {
-        tv=timeout; sub(/ms$/, "", tv)
-        if (tv + 0 > 0 && tv + 0 <= 1500) t_ok=1
+        tv=timeout; sub(/ms$/, "", tv); t_sec=(tv + 0) / 1000.0
+      }
+      if (prof == "relaxed") {
+        if (t_sec >= 1.6 && t_sec <= 2.2) t_ok=1
+      } else {
+        if (t_sec > 0 && t_sec <= 1.5) t_ok=1
       }
       if (has_doh) {
         printf "fail|含DoH/DoT有状态上游(切网易半开僵死), timeout=%s, mode=%s\n", (timeout==""?"默认":timeout), (mode==""?"默认":mode)
       } else if (!t_ok) {
-        printf "fail|超时%s过长(易触Android 3s红线), mode=%s\n", (timeout==""?"默认10s":timeout), (mode==""?"默认":mode)
+        if (prof == "relaxed") {
+          printf "fail|当前timeout=%s 与弱网宽容档(2.0s)不符, mode=%s\n", (timeout==""?"默认10s":timeout), (mode==""?"默认":mode)
+        } else {
+          printf "fail|超时%s过长或与极速档(1.2s)不符, mode=%s\n", (timeout==""?"默认10s":timeout), (mode==""?"默认":mode)
+        }
       } else if (mode != "parallel") {
         printf "warn|非parallel并行模式(当前%s), timeout=%s\n", (mode==""?"load_balance":mode), timeout
       } else if (up_cnt < 2) {
         printf "warn|主上游少于2个(%d个), timeout=%s\n", up_cnt, timeout
       } else {
-        printf "ok|纯UDP并行(%d主+%d备), timeout=%s\n", up_cnt, fb_cnt, timeout
+        plab=(prof=="relaxed" ? "弱网宽容" : "极速")
+        printf "ok|纯UDP并行(%d主+%d备), timeout=%s (%s档)\n", up_cnt, fb_cnt, timeout, plab
       }
     }
   ' "$AGH_YAML" 2>/dev/null
@@ -1030,7 +1058,9 @@ agh_yaml_whitelist_audit() {
 agh_yaml_repair() {
   [ -r "$AGH_YAML" ] || return 2
   local tmp="$RUN/.agh.yaml.tmp.$$"
-  awk '
+  local target_to
+  target_to=$(agh_target_timeout)
+  awk -v t_to="$target_to" '
     BEGIN {
       in_dns=0; st=""; in_ur=0; seen_ur=0; seen_bili=0; seen_mtalk=0
       seen_mode=0; seen_to=0; seen_up=0; seen_fb=0; dns_ind="  "
@@ -1038,7 +1068,7 @@ agh_yaml_repair() {
     function emit_dns_missing() {
       if (!in_dns) return
       if (!seen_mode) { print dns_ind "upstream_mode: parallel"; seen_mode=1 }
-      if (!seen_to)   { print dns_ind "upstream_timeout: 1.2s"; seen_to=1 }
+      if (!seen_to)   { print dns_ind "upstream_timeout: " t_to; seen_to=1 }
       if (!seen_up) {
         print dns_ind "upstream_dns:"
         print dns_ind "  - 223.5.5.5"
@@ -1093,7 +1123,7 @@ agh_yaml_repair() {
       print dns_ind "upstream_mode: parallel"; seen_mode=1; next
     }
     in_dns && /^[[:space:]]+upstream_timeout:/ {
-      print dns_ind "upstream_timeout: 1.2s"; seen_to=1; next
+      print dns_ind "upstream_timeout: " t_to; seen_to=1; next
     }
     in_dns && /^[[:space:]]+upstream_dns:/ {
       print dns_ind "upstream_dns:"
@@ -1143,30 +1173,302 @@ agh_yaml_repair() {
   return "$rc"
 }
 
-agh_restart_safe() {
+_agh_ctl_cmd() {
+  local act="$1"
   if [ -r "$AGH_MOD_SVC" ] && grep -q "aghctl" "$AGH_MOD_SVC" 2>/dev/null && [ -x "$AGH_CTL" ]; then
-    "$AGH_CTL" stop </dev/null >/dev/null 2>&1 9>&-
-    sleep 1
-    "$AGH_CTL" start </dev/null >/dev/null 2>&1 9>&-
+    "$AGH_CTL" "$act" </dev/null >/dev/null 2>&1 9>&-
   elif [ -x "$AGH_TOOL_LEGACY" ]; then
-    "$AGH_TOOL_LEGACY" stop </dev/null >/dev/null 2>&1 9>&-
-    sleep 1
-    "$AGH_TOOL_LEGACY" start </dev/null >/dev/null 2>&1 9>&-
+    "$AGH_TOOL_LEGACY" "$act" </dev/null >/dev/null 2>&1 9>&-
   elif [ -x "$AGH_CTL" ]; then
-    "$AGH_CTL" stop </dev/null >/dev/null 2>&1 9>&-
-    sleep 1
-    "$AGH_CTL" start </dev/null >/dev/null 2>&1 9>&-
+    "$AGH_CTL" "$act" </dev/null >/dev/null 2>&1 9>&-
   else
     return 1
   fi
-  local i=0 p=0
-  while [ "$i" -lt 20 ]; do
+}
+
+agh_wait_ready() {
+  local max_i="${1:-20}" i=0 p=0
+  while [ "$i" -lt "$max_i" ]; do
     p=$(agh_pid)
     [ "$p" != "0" ] && agh_port_up && return 0
     sleep 0.5 2>/dev/null || sleep 1
     i=$(( i + 1 ))
   done
   return 1
+}
+
+agh_start_safe() {
+  [ -f /data/adb/modules/AdGuardHome/disable ] && return 2
+  _agh_ctl_cmd start || return 1
+  agh_wait_ready 24
+}
+
+agh_stop_safe() {
+  _agh_ctl_cmd stop || return 1
+  local i=0
+  while [ "$i" -lt 12 ]; do
+    [ "$(agh_pid)" = "0" ] && return 0
+    sleep 0.5 2>/dev/null || sleep 1
+    i=$(( i + 1 ))
+  done
+  return 0
+}
+
+agh_restart_safe() {
+  _agh_ctl_cmd stop || return 1
+  sleep 1
+  _agh_ctl_cmd start || return 1
+  agh_wait_ready 24
+}
+
+agh_log_audit() {
+  local blog="/data/adb/agh/bin.log"
+  [ -r "$blog" ] || { echo "skip|未检测到 AGH 运行日志"; return 0; }
+  tail -n 1000 "$blog" 2>/dev/null | awk '
+    /\[error\]/ && /i\/o timeout/ {
+      to++
+      if ($0 ~ /read udp (172\.19\.|198\.18\.)/) tun++
+    }
+    END {
+      to+=0; tun+=0
+      if (tun > 0) {
+        printf "warn|近1000行日志含 %d 次 TUN 倒灌超时(总超时%d), 建议点刷新连接\n", tun, to
+      } else if (to >= 50) {
+        printf "warn|近1000行日志记录 %d 次 UDP 超时(弱网可切 2.0s 宽容档)\n", to
+      } else {
+        printf "ok|近1000行日志平稳(超时 %d 次, 无 TUN 倒灌)\n", to
+      }
+    }
+  '
+}
+
+_valid_domain() {
+  local d="$1"
+  [ -n "$d" ] || return 1
+  [ "${#d}" -ge 3 ] && [ "${#d}" -le 128 ] || return 1
+  case "$d" in
+    *[!A-Za-z0-9._-]*) return 1 ;;
+    .*|*.|-*|*-|*..*) return 1 ;;
+    *.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+do_wl_list() {
+  [ -r "$AGH_YAML" ] || { echo '{"ok":0,"err":"未检测到 AdGuardHome.yaml","items":[]}'; return 1; }
+  local items
+  items=$(awk '
+    BEGIN { in_ur=0; sep="" }
+    /^user_rules:[[:space:]]*(#.*)?$/ { in_ur=1; next }
+    /^[A-Za-z0-9_-]+:/ { in_ur=0 }
+    !in_ur { next }
+    {
+      line=$0
+      if (line ~ /@@\|\|[A-Za-z0-9._-]+\^/) {
+        sub(/^.*@@\|\|/, "", line)
+        sub(/\^.*$/, "", line)
+        if (line != "" && !seen[line]) {
+          seen[line]=1
+          bi=(line=="interface.bilibili.com" || line=="mtalk.google.com") ? 1 : 0
+          printf "%s{\"domain\":\"%s\",\"builtin\":%d}", sep, line, bi
+          sep=","
+        }
+      }
+    }
+  ' "$AGH_YAML" 2>/dev/null)
+  printf '{"ok":1,"items":[%s]}\n' "$items"
+}
+
+do_wl_add() {
+  local raw="$1" dom=""
+  dom=$(printf '%s' "$raw" | tr 'A-Z' 'a-z')
+  if ! _valid_domain "$dom"; then
+    echo '{"ok":0,"err":"域名格式非法，仅支持字母/数字/点/连字符"}'
+    return 1
+  fi
+  [ -r "$AGH_YAML" ] || { echo '{"ok":0,"err":"未检测到 AdGuardHome.yaml"}'; return 1; }
+  local rule="@@||${dom}^"
+  if awk -v r="$rule" 'BEGIN{in_ur=0;f=0} /^user_rules:/{in_ur=1;next} /^[A-Za-z0-9_-]+:/{in_ur=0} in_ur && index($0, r)>0{f=1} END{exit !f}' "$AGH_YAML" 2>/dev/null; then
+    printf '{"ok":1,"already":1,"domain":"%s","restarted":0}\n' "$dom"
+    return 0
+  fi
+  local tmp="$RUN/.agh.wl.tmp.$$"
+  awk -v r="$rule" '
+    BEGIN { in_ur=0; seen_ur=0; added=0 }
+    /^user_rules:[[:space:]]*\[\][[:space:]]*(#.*)?$/ {
+      seen_ur=1; added=1
+      print "user_rules:"
+      print "  - '\''" r "'\''"
+      next
+    }
+    /^user_rules:[[:space:]]*(#.*)?$/ {
+      in_ur=1; seen_ur=1; print; next
+    }
+    /^[A-Za-z0-9_-]+:/ {
+      if (in_ur && !added) { print "  - '\''" r "'\''"; added=1 }
+      in_ur=0
+    }
+    { print }
+    END {
+      if (in_ur && !added) { print "  - '\''" r "'\''"; added=1 }
+      if (!seen_ur && !added) {
+        print "user_rules:"
+        print "  - '\''" r "'\''"
+      }
+    }
+  ' "$AGH_YAML" > "$tmp" 2>/dev/null
+  if [ ! -s "$tmp" ] || ! grep -q '^dns:' "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    echo '{"ok":0,"err":"生成 YAML 失败，已中止写入"}'
+    return 1
+  fi
+  cp -a "$AGH_YAML" "/data/local/tmp/AdGuardHome.yaml.netguard.bak" 2>/dev/null
+  cat "$tmp" > "$AGH_YAML" 2>/dev/null
+  local wrc=$?
+  rm -f "$tmp" 2>/dev/null
+  if [ "$wrc" != "0" ]; then
+    echo '{"ok":0,"err":"写入 AdGuardHome.yaml 失败"}'
+    return 1
+  fi
+  local rst=0
+  if [ "$(agh_pid)" != "0" ]; then
+    agh_restart_safe && rst=1
+    sync_all >/dev/null 2>&1
+  fi
+  log_ev "WL" "added AGH whitelist $dom (restarted=$rst)"
+  printf '{"ok":1,"already":0,"domain":"%s","restarted":%d}\n' "$dom" "$rst"
+}
+
+do_wl_del() {
+  local raw="$1" dom=""
+  dom=$(printf '%s' "$raw" | tr 'A-Z' 'a-z')
+  if ! _valid_domain "$dom"; then
+    echo '{"ok":0,"err":"域名格式非法"}'
+    return 1
+  fi
+  if [ "$dom" = "interface.bilibili.com" ] || [ "$dom" = "mtalk.google.com" ]; then
+    echo '{"ok":0,"err":"内置防断网保护白名单不可删除"}'
+    return 1
+  fi
+  [ -r "$AGH_YAML" ] || { echo '{"ok":0,"err":"未检测到 AdGuardHome.yaml"}'; return 1; }
+  local rule="@@||${dom}^"
+  local tmp="$RUN/.agh.wl.tmp.$$"
+  awk -v r="$rule" '
+    BEGIN { in_ur=0 }
+    /^user_rules:[[:space:]]*(#.*)?$/ { in_ur=1; print; next }
+    /^[A-Za-z0-9_-]+:/ { in_ur=0 }
+    in_ur && index($0, r) > 0 { next }
+    { print }
+  ' "$AGH_YAML" > "$tmp" 2>/dev/null
+  if [ ! -s "$tmp" ] || ! grep -q '^dns:' "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    echo '{"ok":0,"err":"生成 YAML 失败，已中止写入"}'
+    return 1
+  fi
+  if cmp -s "$tmp" "$AGH_YAML" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    printf '{"ok":1,"removed":0,"domain":"%s","restarted":0}\n' "$dom"
+    return 0
+  fi
+  cp -a "$AGH_YAML" "/data/local/tmp/AdGuardHome.yaml.netguard.bak" 2>/dev/null
+  cat "$tmp" > "$AGH_YAML" 2>/dev/null
+  local wrc=$?
+  rm -f "$tmp" 2>/dev/null
+  if [ "$wrc" != "0" ]; then
+    echo '{"ok":0,"err":"写入 AdGuardHome.yaml 失败"}'
+    return 1
+  fi
+  local rst=0
+  if [ "$(agh_pid)" != "0" ]; then
+    agh_restart_safe && rst=1
+    sync_all >/dev/null 2>&1
+  fi
+  log_ev "WL" "removed AGH whitelist $dom (restarted=$rst)"
+  printf '{"ok":1,"removed":1,"domain":"%s","restarted":%d}\n' "$dom" "$rst"
+}
+
+do_set_upstream() {
+  local prof="$1"
+  case "$prof" in
+    fast|relaxed) ;;
+    *) echo '{"ok":0,"err":"仅支持 fast(1.2s) 或 relaxed(2.0s)"}'; return 1 ;;
+  esac
+  echo "$prof" > "$AGH_PROFILE_FILE" 2>/dev/null
+  local yrc=3 rst=0
+  if [ -r "$AGH_YAML" ]; then
+    agh_yaml_repair
+    yrc=$?
+    if [ "$yrc" = "0" ] && [ "$(agh_pid)" != "0" ]; then
+      agh_restart_safe && rst=1
+      sync_all >/dev/null 2>&1
+    fi
+  fi
+  log_ev "CTRL" "switched AGH upstream profile=$prof (timeout=$(agh_target_timeout), yaml_rc=$yrc, restarted=$rst)"
+  printf '{"ok":1,"profile":"%s","timeout":"%s","restarted":%d}\n' "$prof" "$(agh_target_timeout)" "$rst"
+}
+
+do_agh_ctrl() {
+  local act="$1" rc=0 p=0 port_ok=0
+  case "$act" in
+    start)
+      if [ -f /data/adb/modules/AdGuardHome/disable ]; then
+        echo '{"ok":0,"action":"start","err":"AdGuardHome 模块在 KernelSU 中处于禁用状态，请先启用模块"}'
+        return 1
+      fi
+      rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
+      agh_start_safe; rc=$?
+      sync_all >/dev/null 2>&1
+      ;;
+    stop)
+      agh_stop_safe; rc=$?
+      sync_all >/dev/null 2>&1
+      ;;
+    restart)
+      if [ -f /data/adb/modules/AdGuardHome/disable ]; then
+        echo '{"ok":0,"action":"restart","err":"AdGuardHome 模块在 KernelSU 中处于禁用状态，请先启用模块"}'
+        return 1
+      fi
+      rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
+      agh_restart_safe; rc=$?
+      sync_all >/dev/null 2>&1
+      ;;
+    *)
+      echo '{"ok":0,"err":"unknown agh action"}'
+      return 1
+      ;;
+  esac
+  p=$(agh_pid)
+  [ "$p" != "0" ] && agh_port_up && port_ok=1
+  log_ev "CTRL" "AGH $act finished (rc=$rc, pid=$p, port=$port_ok)"
+  printf '{"ok":%d,"action":"%s","agh_pid":%s,"agh_port":%d}\n' "$([ "$rc" = "0" ] && echo 1 || echo 0)" "$act" "$p" "$port_ok"
+}
+
+do_flush_conn() {
+  [ "$(mode_get)" = "auto" ] && ensure_agh_direct_route
+  flush_stale_agh_tun_sockets
+  printf '{"ok":1,"killed":%d,"failed":%d}\n' "$LAST_FLUSH_KILLED" "$LAST_FLUSH_FAILED"
+}
+
+do_log_panel() {
+  echo "=== NetGuard 最近事件 (最多 20 条) ==="
+  if [ -s "$LOG_FILE" ]; then
+    tail -n 20 "$LOG_FILE" 2>/dev/null
+  else
+    echo "(暂无事件)"
+  fi
+  echo ""
+  echo "=== AGH 最近错误摘要 (最多 10 条) ==="
+  if [ -r /data/adb/agh/bin.log ]; then
+    local errs
+    errs=$(tail -n 1000 /data/adb/agh/bin.log 2>/dev/null | grep '\[error\]' | tail -n 10)
+    if [ -n "$errs" ]; then
+      printf '%s\n' "$errs"
+    else
+      echo "(近 1000 行无错误记录)"
+    fi
+  else
+    echo "(未检测到 /data/adb/agh/bin.log)"
+  fi
 }
 
 netd_audit() {
@@ -1307,7 +1609,13 @@ EOF
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "AGH 已在线但仍滞留 fallback 熔断态 (223.5.5.5)"
   elif ! active_profile; then
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "skip" "未检测到激活的 Clash 订阅"
-  elif is_profile_patched; then
+  elif [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ]; then
+    if is_profile_patched "223.5.5.5"; then
+      _add_item "clash_patch" "Clash 串联与防死锁补丁" "warn" "AGH 离线，已自动熔断回退 223.5.5.5 防断网"
+    else
+      _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "离线熔断态配置漂移，建议一键修复"
+    fi
+  elif is_profile_patched "$NS5591"; then
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "ok" "sniffer(无篡改)+geosite:cn+无被墙DoH 全部合规"
   else
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "订阅/override.json 存在漂移或旧版规则"
@@ -1347,6 +1655,14 @@ EOF
 $fcm_res
 EOF
   _add_item "fcm_health" "FCM 5228 直连与 IPv6 边界" "${fcm_st:-skip}" "${fcm_dt:-$fcm_res}"
+
+  # 11. AGH 近期超时与 TUN 倒灌健康遥测（仅扫描 bin.log 尾 1000 行，毫秒级只读）
+  local lg_res lg_st="" lg_dt=""
+  lg_res=$(agh_log_audit)
+  IFS='|' read -r lg_st lg_dt <<EOF
+$lg_res
+EOF
+  _add_item "agh_log_health" "AGH 近期超时与倒灌遥测" "${lg_st:-skip}" "${lg_dt:-$lg_res}"
 
   printf '{"ok":%d,"warn":%d,"fail":%d,"need_clash_restart":%d,"items":[%s]}\n' \
     "$ok_cnt" "$warn_cnt" "$fail_cnt" "$need_clash" "$items"
@@ -1397,7 +1713,7 @@ EOF
       local yrc=$?
       if [ "$yrc" = "0" ]; then
         agh_need_restart=1
-        _add_fix "已修正 AGH 纯UDP并行(1.2s)并放行B站/FCM(mtalk)白名单"
+        _add_fix "已修正 AGH 纯UDP并行($(agh_target_timeout))并放行B站/FCM(mtalk)白名单"
       fi
     fi
   fi
@@ -1502,16 +1818,20 @@ do_status() {
      ! "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*unresolved"; then
     uid0_route=1
   fi
-  if is_profile_patched; then patched="yes"; fi
+  local exp_ns="$NS5591"
+  [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
+  if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.3.2"
+  local ver="v3.4.0" agh_prof agh_dis=0
+  agh_prof=$(agh_profile_get)
+  [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then
     local pv
     pv=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
     [ -n "$pv" ] && ver="$pv"
   fi
-  printf '{"version":"%s","mode":"%s","vpn":%d,"vpn_if":"%s","hijack":%d,"tun_bypass":%d,"uid0_route":%d,"agh_pid":%s,"agh_port":%d,"integ":"%s","patched":"%s","fallback":%d,"clash_stale":%d}\n' \
-    "$ver" "$(mode_get)" "$v_up" "$VPN_IF" "$h_on" "$tun_bypass" "$uid0_route" "$p" "$port_ok" "$(integ_get)" "$patched" "$([ -f "$FLAG_FB" ] && echo 1 || echo 0)" "$c_stale"
+  printf '{"version":"%s","mode":"%s","vpn":%d,"vpn_if":"%s","hijack":%d,"tun_bypass":%d,"uid0_route":%d,"agh_pid":%s,"agh_port":%d,"agh_profile":"%s","agh_disabled":%d,"integ":"%s","patched":"%s","fallback":%d,"clash_stale":%d}\n' \
+    "$ver" "$(mode_get)" "$v_up" "$VPN_IF" "$h_on" "$tun_bypass" "$uid0_route" "$p" "$port_ok" "$agh_prof" "$agh_dis" "$(integ_get)" "$patched" "$([ -f "$FLAG_FB" ] && echo 1 || echo 0)" "$c_stale"
 }
 
 do_integ_on() {
@@ -1554,6 +1874,15 @@ case "$1" in
   mode_obs)   echo observe > "$MODE_FILE"; with_lock clear_agh_direct_route; echo "OK: mode=observe" ;;
   integ_on)   with_lock do_integ_on ;;
   integ_off)  with_lock do_integ_off ;;
+  agh_start)  with_lock do_agh_ctrl start ;;
+  agh_stop)   with_lock do_agh_ctrl stop ;;
+  agh_restart) with_lock do_agh_ctrl restart ;;
+  set_upstream) with_lock do_set_upstream "$2" ;;
+  flush_conn) with_lock do_flush_conn ;;
+  wl_list)    do_wl_list ;;
+  wl_add)     with_lock do_wl_add "$2" ;;
+  wl_del)     with_lock do_wl_del "$2" ;;
+  log_panel)  do_log_panel ;;
   log)        tail -n 30 "$LOG_FILE" 2>/dev/null ;;
-  *)          echo "Usage: netguard.sh {sync_rules|refresh_clash_watch|status|doctor|repair|stop|detach|attach|mode_auto|mode_obs|integ_on|integ_off|log}"; exit 1 ;;
+  *)          echo "Usage: netguard.sh {sync_rules|refresh_clash_watch|status|doctor|repair|stop|detach|attach|mode_auto|mode_obs|integ_on|integ_off|agh_start|agh_stop|agh_restart|set_upstream|flush_conn|wl_list|wl_add|wl_del|log_panel|log}"; exit 1 ;;
 esac
