@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.11)
-MT_VERSION="v2.0.11"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.12)
+MT_VERSION="v2.0.12"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -87,6 +87,8 @@ THERMAL_NOTIFY_TS=$RUN/thermal_notify.ts
 IDLE_SPIN_FLAG=$RUN/idle_spin.flag
 IDLE_GPS_FLAG=$RUN/idle_gps.flag
 
+SYNC_VIB_ORIG=$RUN/sync_vib.orig
+
 CHECK_INTERVAL=60
 STORM_WINDOW=180
 STORM_SCAN=5
@@ -96,8 +98,7 @@ STORM_NICE_APP=5
 
 LAUNCHER_PKG="com.sec.android.app.launcher"
 LAUNCHER_NICE=-4
-RAYNEO_PKG="com.rayneo.venus.pub"
-WHITELIST_PKGS="com.rayneo.venus.pub com.google.android.apps.bard com.tencent.wework com.android.bluetooth com.omarea.vtools com.omarea.gesture com.topjohnwu.magisk io.github.vvb2060.magisk com.github.metacubex.clash.meta com.v2ray.ang org.telegram.messenger com.tencent.mm"
+WHITELIST_PKGS="com.rayneo.venus.pub com.alibaba.wow com.google.android.apps.bard com.tencent.wework com.android.bluetooth com.omarea.vtools com.omarea.gesture com.topjohnwu.magisk io.github.vvb2060.magisk com.github.metacubex.clash.meta com.v2ray.ang org.telegram.messenger com.tencent.mm"
 
 mkdir -p "$RUN" 2>/dev/null
 chmod 700 "$RUN" 2>/dev/null
@@ -689,7 +690,9 @@ collect_stats() {
   [ -f "$THERMAL_FLAG" ] && _st_thalert=1 || _st_thalert=0
   [ -f "$IDLE_SPIN_FLAG" ] && _st_ispin=1 || _st_ispin=0
   [ -f "$IDLE_GPS_FLAG" ] && _st_igps=1 || _st_igps=0
-  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert drain=$_st_drain idle_spin_alert=$_st_ispin idle_gps_alert=$_st_igps"
+  _st_svib=$(settings get system sync_vibration_with_notification 2>/dev/null)
+  case "$_st_svib" in 0|1) ;; *) _st_svib=NA;; esac
+  echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert drain=$_st_drain idle_spin_alert=$_st_ispin idle_gps_alert=$_st_igps sync_vib=$_st_svib"
 }
 
 # v2.0.2: update_module_desc —— SS堆缺失时明确显示「待采集」，清理废弃压实字段
@@ -989,6 +992,43 @@ zram_wbl_restore() {
   return 0
 }
 
+# v2.0.12: 通知同步震动防死锁（sync_vibration_with_notification=0）
+# 三星 One UI 开启该项时，system_server 持 NMS 全局锁同步调用 MediaProvider 提取提示音波形，
+# 一旦 MediaProvider 正在扫描/写锁即诱发级联 Watchdog 卡死。仅由用户手动点击切换，不覆盖用户原为 0 的状态。
+sync_vib_set_off() {
+  _sv_cur=$(settings get system sync_vibration_with_notification 2>/dev/null)
+  case "$_sv_cur" in
+    0) return 0 ;;
+    1) [ ! -s "$SYNC_VIB_ORIG" ] && echo 1 > "$SYNC_VIB_ORIG" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+  if settings put system sync_vibration_with_notification 0 2>/dev/null; then
+    logx A "act=sync_vib_off orig=$_sv_cur msg=已关闭通知同步震动_阻断NMS与MediaProvider级联死锁"
+    return 0
+  fi
+  return 1
+}
+
+sync_vib_restore() {
+  _svr_force=${1:-0}
+  if [ "$_svr_force" = "force" ]; then
+    rm -f "$SYNC_VIB_ORIG" 2>/dev/null
+    if settings put system sync_vibration_with_notification 1 2>/dev/null; then
+      logx I "act=sync_vib_on mode=manual msg=已手动恢复三星通知同步震动"
+      return 0
+    fi
+    return 1
+  fi
+  [ -s "$SYNC_VIB_ORIG" ] || return 0
+  _svr_orig=""; IFS= read -r _svr_orig < "$SYNC_VIB_ORIG" 2>/dev/null
+  rm -f "$SYNC_VIB_ORIG" 2>/dev/null
+  if [ "$_svr_orig" = "1" ]; then
+    settings put system sync_vibration_with_notification 1 2>/dev/null
+    logx I "act=sync_vib_restore val=1 msg=已还原原厂通知同步震动设置"
+  fi
+  return 0
+}
+
 restore_all_on_exit() {
   storm_restore_pending manual_stop 2>/dev/null
   camera_guard_restore              2>/dev/null
@@ -999,6 +1039,7 @@ restore_all_on_exit() {
   cpuctl_shares_restore             2>/dev/null
   vm_wmark_restore                  2>/dev/null
   zram_wbl_restore                  2>/dev/null
+  sync_vib_restore                  2>/dev/null
   rm -rf "$PERFHAL_LOCK" 2>/dev/null
   rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
   return 0

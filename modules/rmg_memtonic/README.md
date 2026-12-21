@@ -1,9 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.11 (vc81) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.12 (vc82) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
 
+- **v2.0.12 (vc82)（2026-12-21）**：基于 56.8 小时真机全量取证的**精简零副作用增强**。① **剔除智能眼镜冗余项**：移除 WebUI 静态写死的「眼镜相关治理」行与 `mt_lib.sh` 死变量 `RAYNEO_PKG`，改为后台 `WHITELIST_PKGS` 静默保护（雷鸟 + 千问）；② **新增「通知同步震动防死锁」WebUI 开关**：状态感知 + 一键托管 `sync_vibration_with_notification=0`，阻断 `NMS -> MediaProvider` 级联 Watchdog 卡死（仅当模块由 `1→0` 时记录 `run/sync_vib.orig`，不覆盖用户原为 `0` 的状态）；③ **蓝牙链路与媒体库健康动态观测**：WebUI「运行状态与限制」实时展示已连蓝牙设备数、`com.android.bluetooth` 累计 CPU、`external.db` 体积与最近全盘扫描耗时（严格保持 14 分段契约，0 后台轮询）；④ **哨兵精修**：`idle_drain_sentinel` 补齐高门槛息屏 FGS（单核 ≥25% 连续 2 轮，非通话）只读观测；`thermal_sentinel` 增加 600s 日志节流防刷屏。
 - **v2.0.11 (vc81)（2026-12-17）**：新增**息屏隐性耗电与“冻结真空”只读观测哨兵**（0 新增唤醒、亮屏 0-fork 跳过、纯 WebUI+日志展示、零强杀）。搭车现有息屏 300s 循环监测持续 ≥10min 的非前台未冻结单核空转（≥15%）与息屏高频 GPS 定位，命中空转时低频定性三星/NoActive 系统外衣冻结真空（`sys_exempt`），并在 WebUI 状态概览行与首屏告警卡片直出治理指引。
 - **v2.0.10 (vc80)（2026-12-09）**：基于 `v2.0.9` 16.56 小时真机实测（`kswapd0` 速率 -52.8%、温控告警清零、RAM Plus 写降 93%+）上线 **方案 B1：UFS 闪存护航 0-fork 快路径 + 软重启即刻重锁 + 现有主循环零唤醒防重填**。① 优化 `zram_wbl_apply()` 稳态快路径为纯 Shell 内置 `read`（命中 `0` 即返回，0 fork / 0 磁盘 I/O / 0 额外耗电）；② 软重启恢复后 ~15 秒内抢先重锁，并搭车挂入现有亮屏 60s / 息屏 300s 主循环（0 新增唤醒），彻底封堵原每小时复检的 40 分钟空窗期，且不修改 sysfs 权限、零 `EACCES` 报错风险。
 

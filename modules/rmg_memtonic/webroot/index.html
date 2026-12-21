@@ -210,6 +210,7 @@
     <div class="kvrow"><span class="k">UFS 闪存护航 (RAM Plus)</span><b id="st_zram_wbl" class="mono">--</b></div>
     <div class="kvrow"><span class="k">高通 PerfHAL 请求池</span><b id="st_perfhal" class="mono">--</b></div>
     <div class="kvrow"><span class="k">Wi-Fi 诊断日志静音</span><b id="st_cnss_diag" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">通知同步震动防死锁</span><b id="st_sync_vib" class="mono">--</b></div>
     <div class="kvrow"><span class="k">CFS 前后台权重</span><b id="st_cpuctl" class="mono">--</b></div>
     <div class="kvrow"><span class="k">极端应急护盾 (FR-9)</span><b id="st_fr9" class="mono">--</b></div>
     <div class="kvrow"><span class="k">无障碍自愈备份</span><b id="st_a11y_backup" class="mono">--</b></div>
@@ -224,7 +225,8 @@
   <summary>运行状态与限制</summary>
   <div class="foldbody">
     <div class="foldhint">开关状态、风险提示与模块边界 <button type="button" class="ib" data-info="constraints">i</button></div>
-    <div class="kvrow"><span class="k">眼镜相关治理</span><span id="st_rayneo">--</span></div>
+    <div class="kvrow"><span class="k">蓝牙链路与能耗</span><b id="st_bt_health" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">媒体库健康状态</span><b id="st_media_health" class="mono">--</b></div>
     <div class="kvrow"><span class="k">未完成的更新回滚</span><b id="st_rollback" class="mono">--</b></div>
     <div class="kvrow"><span class="k">系统异常记录（累计 / 最近）</span><b id="st_hal" class="mono" style="font-size:12px">--</b></div>
     <div class="kvrow"><span class="k">关于重启</span><span class="t" style="max-width:64%;text-align:right;line-height:1.35">只能由你手动决定；先确认没有未完成的更新回滚</span></div>
@@ -291,6 +293,13 @@
       </button>
     </div>
     <div class="oprow">
+      <div class="opdesc" id="sync_vib_desc">关闭三星「通知震动与声音同步」，阻断 system_server 同步等待 MediaProvider 导致的级联卡死；不影响正常通知震动与响铃 <button type="button" class="ib" data-info="btn-sync-vib">i</button></div>
+      <button class="wide" data-act="toggle_sync_vib" id="btn_sync_vib">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        切换通知同步震动防死锁
+      </button>
+    </div>
+    <div class="oprow">
       <div class="opdesc">高通 Perflock 请求池耗尽且暂不便锁屏时，手动平滑重建 perf-hal-2-3 <button type="button" class="ib" data-info="btn-perfhal">i</button></div>
       <button class="wide" data-act="recycle_perfhal">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -349,12 +358,12 @@
 
   // ---------- 2. busy 单飞管理（秒计 + 看门狗） ----------
   var busy = false, busyTimer = null, busyStart = 0, BUSY_WATCHDOG = 60000;
-  var buttons = [], startBlocked = false, cnssDiagUnavailable = false, zramWblUnavailable = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
+  var buttons = [], startBlocked = false, cnssDiagUnavailable = false, zramWblUnavailable = false, syncVibUnavailable = false;   // P1-2: 守护已运行时禁用「启动守护并优化」
   function setDisabled(d){
     for (var i=0;i<buttons.length;i++){
       var b = buttons[i];
       var act = b.getAttribute('data-act');
-      b.disabled = d || (startBlocked && act === 'start') || (cnssDiagUnavailable && act === 'toggle_cnss_diag') || (zramWblUnavailable && act === 'toggle_zram_wbl');
+      b.disabled = d || (startBlocked && act === 'start') || (cnssDiagUnavailable && act === 'toggle_cnss_diag') || (zramWblUnavailable && act === 'toggle_zram_wbl') || (syncVibUnavailable && act === 'toggle_sync_vib');
     }
   }
   function busyOn(label){
@@ -428,7 +437,7 @@
     heap: {t:'系统核心内存', b:'指 system_server 的 Java 堆占用（MB）。\n采用零 Binder 流式读取 /proc/pid/smaps 中 4 类 Dalvik 匿名堆段。\n阈值：440 预警（安全手动软重启窗口建议）、470 告警、496 OOM 线。\n刻度条按 496MB 归一化。'},
     crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n只读温控过热护航 = 0-fork 监测电池温度(>=42.0°C)与三星 SIOP 限流，自动避让息屏压实并捕获最高耗电进程(不杀进程/不绕过温控)；\nUFS 闪存护航 (RAM Plus) = 保留 12GB 纯内存 zram 压缩池与已有冷页读回，仅将 /sys/block/zram0/writeback_limit 置 0 阻断 PerProcessNandswap 对 WriteBooster 的高频随机 4KB 回写，stop/卸载自动还原原厂配额；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\nWi-Fi 诊断日志静音 = 默认通过 stop vendor.cnss_diag 停用独立调试日志写入服务，保留 cnss-daemon 通信，stop/卸载自动 start 复原；\nCFS 前后台权重 = 保留三星原厂前台动态提权（20480），仅下调后台权重（background=256 / sys-bg=512），零轮询、不碰 uclamp，stop/卸载自动还原原厂 1024；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
     counts: {t:'保护记录怎么读', b:'「本周期事件」指本日志周期内 8 类保护动作的累计次数；日志超过 512KB 自动截断后从零重新计数（v1.13.0 起由 256KB 上调）。\n「已触发」表示这一类真的动过；「待命中」表示条件没满足、没做任何调整。下面「每一类具体管什么」保留原始口径与触发条件，供排查用。'},
-    constraints: {t:'运行状态与限制', b:'眼镜与蓝牙调度：已将雷鸟 com.rayneo.venus.pub 纳入白名单并实行消费者平权保护，免受任何降权或锁核干预。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
+    constraints: {t:'运行状态与限制', b:'蓝牙链路与能耗 = 只读统计当前已连接 ACL/LE 设备数与 com.android.bluetooth 累计 CPU 时长，便于识别高耗蓝牙链路；蓝牙及穿戴伴侣已在后台通用白名单中静默保护。\n媒体库健康状态 = 只读展示 MediaProvider external.db 体积与最近全盘扫描耗时；若 DB >=60MB 或扫描 >=30s 建议排查异常目录。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
     rollback: {t:'什么是未完成的更新回滚', b:'staged rollback 是系统已下载、等待重启生效的更新回滚会话（state=enabling）。\n此时重启可能触发完整重启并丢失临时 root，因此面板显示「禁止重启」，并抑制自动重启建议。模块绝不代执行任何重启，请先手动核查回滚状态。'},
     snap: {t:'最近记录', b:'内存异常记录（blackbox）与系统重启记录（incident）来自模块 run/ 目录的快照文件。\n这里只显示解析后的时间、类型与原因；原始文件名、key=value 日志收在首屏「查看原始诊断数据」里。文件位于 /data/adb/modules/rmg_memtonic/run/。'},
     ops: {t:'三个操作的区别', b:'开启保护：保护没在跑时拉起 2 个核心守护进程并做一次内存整理。\n暂停保护：全部退出、还原所有优先级调整，之后不再护航。\n重新启动保护：先停后拉，约 5-10 秒无护航，用于保护异常时自愈。\n三者都会弹确认框；24h A/B 基线期内重启守护会污染基线，非必要不要用。'},
@@ -438,6 +447,7 @@
     'btn-fr9': {t:'极端应急护盾 (FR-9 极高阈值开关)', b:'默认关闭，100% 交还三星官方 /top-app、/sf 与 WALT 调度器。\n开启后仅在真正极端卡死临界（mem PSI ≥35% 或 cpu PSI ≥60%）才对前台主线程与 RenderThread 施加 15 秒温和提权 -10，结束后自动无损还原。开关状态持久化在 run/fr9_extreme.enable。'},
     'btn-cnss-diag': {t:'Wi-Fi 诊断日志静音 (vendor.cnss_diag)', b:'三星/高通机型上的 vendor.cnss_diag 是独立的 oneshot 调试日志写入服务（与负责 Wi-Fi 硬件的 cnss-daemon 分离），在 Wi-Fi/蓝牙共存场景下可能持续狂写 /data/vendor/log/wifi/ 并消耗后台 CPU。\n默认停用该调试服务以降低发热和闪存擦写；不修改系统分区，点击可随时一键恢复原厂运行，暂停或卸载模块时也会自动执行 start vendor.cnss_diag 复原。'},
     'btn-zram-wbl': {t:'UFS 闪存护航 (RAM Plus 回写限流)', b:'实机监测显示三星 8GB RAM Plus 默认日配额高达 ~50GB/天，11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 回写，且 PerProcessNandswap 会反复激活 UFS WriteBooster 加速颗粒磨损。\n本开关不改系统分区、不动 zram 容量与压缩算法（12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作），仅运行时将 /sys/block/zram0/writeback_limit 置 0 暂停闪存冲刷，并每小时防跨日重填。\n点击可随时一键恢复原厂配额（持久化在 run/zram_wbl.keep），暂停保护或卸载模块也会自动复原。'},
+    'btn-sync-vib': {t:'通知同步震动防死锁 (sync_vibration_with_notification)', b:'三星 One UI 默认开启「通知震动与声音同步」时，每条通知都会让 system_server 主线程持有 NMS 全局锁并同步调用 MediaProvider 解析提示音波形；一旦 MediaProvider 正忙于全盘扫描或数据库写锁，就会直接拖死 system_server 触发 Watchdog 卡死。\n将其置 0 仅关闭“震动随铃声节奏同步”，正常通知震动与响铃 100% 不受影响。模块仅在您主动点击切 0 时备份原值，不会覆盖您原本已手动关闭的设置。'},
     'alert-thermal': {t:'机身温控过热护航', b:'检测到电池温度 >=42.0°C 或三星 SIOP 已激活热限流。模块已自动跳过息屏内存压实防蓄热，并抓拍当前最高 CPU 占用进程。\n模块绝不会强杀应用或绕过三星充电保护；若充电变慢或充不进，请先关闭提示的高耗应用并降温至 38°C 以下。'},
     'alert-idle-spin': {t:'息屏后台空转与冻结真空', b:'息屏连续 >=10 分钟检出非前台（oom_score_adj > 200）、未冻结的后台进程持续占用单核 CPU >=15%。这类低温空转不会触发温控告警，却是常见待机掉电元凶。\n若定性为「系统外衣冻结真空 (sys_exempt)」，说明该应用预装在 /product 或 /system_ext 且被 NoActive 默认豁免；可按需将其加入 NoActive 的 MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet) 实现冻结+推送解冻闭环。\n本模块只做只读记录与展示，绝不强杀或越界冻结。'},
     'alert-idle-gps': {t:'息屏高频 GPS 定位告警', b:'息屏连续 >=10 分钟检出后台应用持续持有 HIGH_ACCURACY 或高频 GPS 注册。这不仅会持续唤醒 GPS 芯片耗电，还会连锁唤醒其他应用的 PASSIVE（被动）位置监听器。\n建议在系统设置中将该应用的定位权限改为「仅使用期间允许」；本模块只做只读告警，绝不修改权限或强杀应用。'},
@@ -664,7 +674,7 @@
   }
   /* @pure-functions-end */
 
-  var fr9Enabled = false, cnssDiagSilenced = true, zramWblClamped = true;
+  var fr9Enabled = false, cnssDiagSilenced = true, zramWblClamped = true, syncVibSafe = true;
   function renderStatus(kv){
     var running = kv.state === 'running';
     fr9Enabled = kv.fr9_extreme === '1';
@@ -677,6 +687,27 @@
     var zbdMb = kv.zram_bd_mb || 'NA';
     zramWblUnavailable = (zwVal === 'NA' || !zwVal);
     zramWblClamped = (!zramWblUnavailable && zwVal === '0' && !zwKeep);
+    var svVal = kv.sync_vib || 'NA';
+    syncVibUnavailable = (svVal !== '0' && svVal !== '1');
+    syncVibSafe = (svVal === '0');
+    var svEl = document.getElementById('st_sync_vib');
+    if (svEl){
+      if (syncVibUnavailable){
+        svEl.innerHTML = '<span class="badge b-mut">当前机型无此项</span>';
+      } else if (syncVibSafe){
+        svEl.innerHTML = '<span class="badge b-ok">已防护 (0) · 防 MediaProvider 死锁</span>';
+      } else {
+        svEl.innerHTML = '<span class="badge b-warn">未防护 (1) · 存在死锁风险</span>';
+      }
+    }
+    var btnSv = document.getElementById('btn_sync_vib');
+    if (btnSv){
+      if (syncVibUnavailable){
+        btnSv.lastChild.nodeValue = ' 当前机型无通知同步震动项';
+      } else {
+        btnSv.lastChild.nodeValue = syncVibSafe ? ' 恢复原厂通知同步震动（1）' : ' 关闭通知同步震动防死锁（推荐）';
+      }
+    }
     var thEl = document.getElementById('st_thermal');
     if (thEl){
       var btDc = parseInt(kv.batt_temp_dc, 10);
@@ -903,7 +934,17 @@
         + 'echo ---; _rbn=0; for j in /data/rollback/*/rollback.json; do [ -f "$j" ] || continue; '
         + 'tr -d "\\n" < "$j" 2>/dev/null | grep -q state.:.enabling && _rbn=$((_rbn+1)); done; echo rb_enabling=$_rbn; '
         + 'echo hal_total=$(ls -1 /data/system/dropbox/SYSTEM_TOMBSTONE*.txt.gz 2>/dev/null | grep -c .); '
-        + 'echo hal_latest=$(ls -t /data/system/dropbox/SYSTEM_TOMBSTONE*.txt.gz 2>/dev/null | head -1 | sed "s|.*/||")';
+        + 'echo hal_latest=$(ls -t /data/system/dropbox/SYSTEM_TOMBSTONE*.txt.gz 2>/dev/null | head -1 | sed "s|.*/||"); '
+        + '_btp=$(pidof com.android.bluetooth 2>/dev/null); _btp=${_btp%% *}; _btmin=NA; '
+        + 'if [ -n "$_btp" ] && [ -r "/proc/$_btp/stat" ]; then _btmin=$(awk "{print int((\\$14+\\$15)/6000)}" /proc/$_btp/stat 2>/dev/null); fi; '
+        + '_btconn=$(dumpsys bluetooth_manager 2>/dev/null | grep -cE "ACL BR/EDR:Y|LE:Y"); '
+        + 'echo bt_cpu_min=${_btmin:-NA}; echo bt_conn=${_btconn:-0}; '
+        + '_mdb=/data/user/0/com.google.android.providers.media.module/databases/external.db; _mdkb=NA; '
+        + '[ -r "$_mdb" ] && _mdkb=$(( $(stat -c %s "$_mdb" 2>/dev/null || echo 0) / 1024 )); '
+        + '_msms=NA; _mlog=$(ls -t /data/user/0/com.google.android.providers.media.module/app_logs/* 2>/dev/null | head -n 2); '
+        + 'if [ -n "$_mlog" ]; then _msline=$(grep -h "Scanned external_primary" $_mlog 2>/dev/null | tail -n 1); '
+        + '_msms=$(printf "%s" "$_msline" | sed -n "s/.*in \\([0-9][0-9]*\\)ms.*/\\1/p"); fi; '
+        + 'echo media_db_kb=${_mdkb:-NA}; echo media_scan_ms=${_msms:-NA}';
       // UI-R3: 每个 flag 附带 mtime（stat -c %Y），前端据此判断时效——11-06 的
       // boot_context.flag 一直存在，旧实现「存在即告警」会让历史提示永久挂在首屏。
       var snapCmd = 'ls -t ' + BASE + '/run/blackbox-*.log 2>/dev/null | head -5; echo ---; for f in $(ls -t ' + BASE + '/run/incident-*.log 2>/dev/null | head -5); do echo "${f##*/} | $(head -n 1 $f 2>/dev/null)"; done; '
@@ -948,7 +989,29 @@
       document.getElementById('st_root').textContent = st.root === '0'
         ? '正常'
         : ((st.root === undefined || st.root === '') ? '--' : '异常');
-      document.getElementById('st_rayneo').innerHTML = '<span class="badge b-ok">平权白名单保护</span>';
+      var btEl = document.getElementById('st_bt_health');
+      if (btEl){
+        var btConn = rb.bt_conn, btMin = rb.bt_cpu_min;
+        if (btMin === undefined || btMin === '' || btMin === 'NA'){
+          btEl.innerHTML = '<span class="badge b-mut">未运行或未开启</span>';
+        } else {
+          var btM = int0(btMin);
+          var btCls = btM >= 300 ? 'b-warn' : 'b-ok';
+          btEl.innerHTML = '<span class="badge ' + btCls + '">已连 ' + int0(btConn) + ' 台 · 累计 CPU ' + btM + 'm</span>';
+        }
+      }
+      var mdEl = document.getElementById('st_media_health');
+      if (mdEl){
+        var mdKb = parseInt(rb.media_db_kb, 10), msMs = parseInt(rb.media_scan_ms, 10);
+        if (isNaN(mdKb) || mdKb <= 0){
+          mdEl.textContent = '--';
+        } else {
+          var mdMb = (mdKb / 1024).toFixed(1);
+          var scanStr = isNaN(msMs) ? '' : (' · 最近全扫 ' + (msMs >= 1000 ? ((msMs/1000).toFixed(1) + 's') : (msMs + 'ms')));
+          var mdCls = (mdKb >= 61440 || (!isNaN(msMs) && msMs >= 30000)) ? 'b-warn' : 'b-ok';
+          mdEl.innerHTML = '<span class="badge ' + mdCls + '">DB ' + mdMb + 'MB' + scanStr + '</span>';
+        }
+      }
       set('st_rollback', rb.rb_enabling === undefined || rb.rb_enabling === '' ? '--' : rb.rb_enabling);
       set('st_hal', fmtHal(rb.hal_total, rb.hal_latest).text);   // P2: HAL tombstone 累计/最近
       renderSafety(rb.rb_enabling);
@@ -982,18 +1045,22 @@
       var drainBadges = [];
       if (idFreshSpin) {
         var skv = parseKv(ispin);
+        var isFgs = (skv.kind === 'fgs');
         var sVac = skv.vacuum || 'unknown';
-        var sVacLabel = (sVac === 'sys_exempt') ? '系统外衣冻结真空（NoActive 默认豁免）'
+        var sVacLabel = isFgs ? '息屏前台服务 (FGS) 持续高耗'
+          : (sVac === 'sys_exempt') ? '系统外衣冻结真空（NoActive 默认豁免）'
           : (sVac === 'user_whitelisted') ? '已在 NoActive 白名单'
           : (sVac === 'user_unfrozen') ? '用户应用未冻结'
           : (sVac === 'sys_app') ? '系统应用' : '未冻结后台';
-        var sAct = (sVac === 'sys_exempt' || sVac === 'sys_app')
+        var sAct = isFgs
+          ? '若未在使用该伴侣/服务，建议检查其后台常驻开关或退出后观察'
+          : (sVac === 'sys_exempt' || sVac === 'sys_app')
           ? '可按需加入 NoActive MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet)'
           : '检查该应用后台同步/日志设置，或核对冻结策略';
-        alerts.push({level:'warn', icon:'🔋', title:'息屏后台空转告警（' + escapeHtml(skv.pkg || '未知') + ' · CPU ' + escapeHtml(skv.cpu || '?') + '%）',
+        alerts.push({level:'warn', icon:'🔋', title:(isFgs ? '息屏前台服务高耗告警（' : '息屏后台空转告警（') + escapeHtml(skv.pkg || '未知') + ' · CPU ' + escapeHtml(skv.cpu || '?') + '%）',
           desc:'（' + agoText(ispinAge) + '）持续未冻结空转（连续 ' + escapeHtml(skv.streak || '2') + ' 轮息屏采样）· 定性：' + sVacLabel + '。',
           action:sAct, info:'alert-idle-spin', raw:ispin});
-        drainBadges.push('空转: ' + escapeHtml(skv.pkg || '?') + '(' + escapeHtml(skv.cpu || '?') + '%)');
+        drainBadges.push((isFgs ? 'FGS高耗: ' : '空转: ') + escapeHtml(skv.pkg || '?') + '(' + escapeHtml(skv.cpu || '?') + '%)');
       } else _stale('息屏空转告警', ispin, ispinAge);
       if (idFreshGps) {
         var gkv = parseKv(igps);
@@ -1147,6 +1214,25 @@
     }
     refresh();
   }
+  async function doToggleSyncVib(){
+    if (syncVibUnavailable) return;
+    var nextOff = !syncVibSafe;
+    var ok = await confirmBox(nextOff
+      ? '确认关闭「通知同步震动」（sync_vibration_with_notification=0）？\n\n可彻底阻断 system_server 持 NMS 全局锁同步等待 MediaProvider 导致的级联 Watchdog 卡死。\n仅关闭“震动随铃声波形同步”，正常通知震动与响铃 100% 不受影响。'
+      : '确认恢复原厂「通知同步震动」（sync_vibration_with_notification=1）？\n\n若 MediaProvider 正在扫描，存在再次触发通知阻塞风险。');
+    if (!ok) return;
+    if (!busyOn(nextOff ? '关闭通知同步震动' : '恢复通知同步震动')) return;
+    var sub = nextOff ? 'sync_vib_off' : 'sync_vib_on';
+    var r = await execCmd('sh ' + BASE + '/scripts/memtonic.sh ' + sub, 20000);
+    busyOff();
+    var out = (r.stdout || '').trim() || (r.stderr || '').trim();
+    if (r.errno === 0){
+      showMsg(out || (nextOff ? '已关闭通知同步震动防死锁。' : '已恢复原厂通知同步震动。'), 'ok');
+    } else {
+      showMsg(out || ('切换失败（errno=' + r.errno + '）'), 'err');
+    }
+    refresh();
+  }
   async function doRecyclePerfhal(){
     var ok = await confirmBox('确认手动平滑重建高通 PerfHAL（perf-hal-2-3）？\n\n会短暂重启提频 HAL（约 1-2 秒）释放 Perflock 请求池。\n请避免在拍照、录像或通话瞬间执行。');
     if (!ok) return;
@@ -1173,6 +1259,7 @@
       case 'toggle_fr9': doToggleFr9(); break;
       case 'toggle_cnss_diag': doToggleCnssDiag(); break;
       case 'toggle_zram_wbl': doToggleZramWbl(); break;
+      case 'toggle_sync_vib': doToggleSyncVib(); break;
       case 'recycle_perfhal': doRecyclePerfhal(); break;
       default: showMsg('未知操作：' + act, 'err'); break;
     }

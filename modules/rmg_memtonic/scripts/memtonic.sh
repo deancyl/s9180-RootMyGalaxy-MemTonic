@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.11（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.12（SM-S9180 内存与异常主守护）
 #
-# v2.0.11 息屏隐性耗电与“冻结真空”只读观测哨兵（0 新增唤醒、纯 WebUI+日志展示、零强杀）：
-# 1. 搭车息屏 300s 主循环（亮屏 0-fork 跳过），检测持续 >=10min 且单核 CPU >=15% 的后台未冻结空转进程，并自动定性三星/NoActive 系统外衣冻结真空；
-# 2. 同步检测息屏持续 >=10min 的 HIGH_ACCURACY 高频 GPS 定位注册；结果写入独立 flag 供 WebUI 状态行与首屏告警卡片呈现；
-# 3. 保留 v2.0.10 0-fork UFS 闪存护航、温控过热护航、PerfHAL 哨兵及零 drop_caches/零杀进程/零冻结红线。
+# v2.0.12 精简零副作用增强（全链路实机验证）：
+# 1. 剔除历史智能眼镜死变量与静态行，改由通用白名单静默保护，WebUI 替换为蓝牙链路与媒体库健康动态观测；
+# 2. 新增「通知同步震动防死锁」WebUI 状态感知与一键托管开关（不覆盖用户原为 0 的状态，按需无损还原）；
+# 3. 息屏隐性耗电哨兵补齐高门槛 FGS(>=25%) 只读观测；温控日志增加 10 分钟节流防刷屏；零新增后台唤醒。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -173,6 +173,8 @@ thermal_sentinel() {
 
   if [ "$_th_hot" -eq 0 ]; then
     thermal_hot_streak=0
+    _th_last_log_ts=0
+    _th_last_log_temp=0
     if [ -f "$THERMAL_FLAG" ] && [ "$_th_temp" -lt 395 ] && { [ "$_th_siop" -le 0 ] || [ "$_th_siop" -ge 100 ]; }; then
       rm -f "$THERMAL_FLAG" 2>/dev/null
       logx I "act=thermal_cleared temp_dc=$_th_temp siop=$_th_siop msg=机身温度已回落安全区间"
@@ -193,7 +195,12 @@ thermal_sentinel() {
   _th_c_str="${_th_c_int}.${_th_c_dec}"
 
   echo "temp_dc=$_th_temp temp_c=$_th_c_str lrp=$_th_lrp siop=$_th_siop cur_ma=$_th_cur status=${_th_chg:-NA} screen=$_sc_mode top_pid=$_top_pid top_pkg=$_top_name top_pct=$_top_ticks ts=$(date '+%m-%d %H:%M:%S')" > "$THERMAL_FLAG" 2>/dev/null
-  logx W "warn=thermal_alert temp_dc=$_th_temp lrp=$_th_lrp siop=$_th_siop cur_ma=$_th_cur status=${_th_chg:-NA} screen=$_sc_mode top_pid=$_top_pid top_pkg=$_top_name top_pct=$_top_ticks msg=机身温控告警_已暂停息屏压实并捕获高耗进程"
+  # v2.0.12: 温控日志 600s 节流（首次必记，或升温 >=1.0°C 补记），保留 THERMAL_FLAG 每轮实时刷新
+  if [ "${_th_last_log_ts:-0}" -eq 0 ] || [ $((_ts_now - ${_th_last_log_ts:-0})) -ge 600 ] || [ $((_th_temp - ${_th_last_log_temp:-0})) -ge 10 ]; then
+    _th_last_log_ts=$_ts_now
+    _th_last_log_temp=$_th_temp
+    logx W "warn=thermal_alert temp_dc=$_th_temp lrp=$_th_lrp siop=$_th_siop cur_ma=$_th_cur status=${_th_chg:-NA} screen=$_sc_mode top_pid=$_top_pid top_pkg=$_top_name top_pct=$_top_ticks msg=机身温控告警_已暂停息屏压实并捕获高耗进程"
+  fi
 
   _th_n_last=0
   [ -r "$THERMAL_NOTIFY_TS" ] && IFS= read -r _th_n_last < "$THERMAL_NOTIFY_TS" 2>/dev/null
@@ -242,21 +249,30 @@ idle_drain_sentinel() {
           }
         }
       ' | sort -nr | head -n 6)
-      _id_hit_pid=""; _id_hit_pkg=""; _id_hit_pct=0
+      _id_hit_pid=""; _id_hit_pkg=""; _id_hit_pct=0; _id_hit_kind="bg"
+      _id_fgs_pid=""; _id_fgs_pkg=""; _id_fgs_pct=0
       while read -r _cpct _cpid; do
         case "$_cpid" in ''|*[!0-9]*) continue;; esac
         [ -d "/proc/$_cpid" ] || continue
         is_app_uid "$_cpid" >/dev/null || continue
         is_frozen_pid "$_cpid" && continue
         is_in_top_app_cgroup "$_cpid" && continue
-        is_foreground_service "$_cpid" && continue
         _cpkg=$(pkg_of "$_cpid")
         case "$_cpkg" in ''|*" "*) continue;; esac
-        _id_hit_pid=$_cpid; _id_hit_pkg=$_cpkg; _id_hit_pct=$_cpct
+        if is_foreground_service "$_cpid"; then
+          if [ -z "$_id_fgs_pkg" ] && [ "$_cpct" -ge 25 ]; then
+            _id_fgs_pid=$_cpid; _id_fgs_pkg=$_cpkg; _id_fgs_pct=$_cpct
+          fi
+          continue
+        fi
+        _id_hit_pid=$_cpid; _id_hit_pkg=$_cpkg; _id_hit_pct=$_cpct; _id_hit_kind="bg"
         break
       done <<EOF
 $_id_cands
 EOF
+      if [ -z "$_id_hit_pkg" ] && [ -n "$_id_fgs_pkg" ] && ! in_voice_call; then
+        _id_hit_pid=$_id_fgs_pid; _id_hit_pkg=$_id_fgs_pkg; _id_hit_pct=$_id_fgs_pct; _id_hit_kind="fgs"
+      fi
       if [ -n "$_id_hit_pkg" ]; then
         if [ "$_id_hit_pkg" = "$_idle_spin_pkg" ]; then
           _idle_spin_streak=$((_idle_spin_streak + 1))
@@ -266,8 +282,8 @@ EOF
         fi
         if [ "$_idle_spin_streak" -ge 2 ]; then
           _id_vac=$(classify_freeze_vacuum "$_id_hit_pkg")
-          echo "pkg=$_id_hit_pkg pid=$_id_hit_pid cpu=$_id_hit_pct vacuum=$_id_vac span=$_id_dt streak=$_idle_spin_streak ts=$(date '+%m-%d %H:%M:%S')" > "$IDLE_SPIN_FLAG" 2>/dev/null
-          logx W "warn=idle_cpu_spin pid=$_id_hit_pid pkg=$_id_hit_pkg cpu=${_id_hit_pct}% vacuum=$_id_vac span=${_id_dt}s streak=$_idle_spin_streak msg=息屏后台未冻结持续空转_只读告警"
+          echo "pkg=$_id_hit_pkg pid=$_id_hit_pid cpu=$_id_hit_pct kind=$_id_hit_kind vacuum=$_id_vac span=$_id_dt streak=$_idle_spin_streak ts=$(date '+%m-%d %H:%M:%S')" > "$IDLE_SPIN_FLAG" 2>/dev/null
+          logx W "warn=idle_cpu_spin pid=$_id_hit_pid pkg=$_id_hit_pkg cpu=${_id_hit_pct}% kind=$_id_hit_kind vacuum=$_id_vac span=${_id_dt}s streak=$_idle_spin_streak msg=息屏未冻结持续空转_只读告警"
         fi
       else
         _idle_spin_pkg=""
@@ -536,6 +552,26 @@ zram_wbl_off)
   echo "已恢复原厂 RAM Plus 闪存回写配额（当前=$(sysfs_int_read "$ZRAM_WBL_NODE" NA)），并写入保持原厂偏好。"
   exit 0
   ;;
+sync_vib_off)
+  if sync_vib_set_off; then
+    update_module_desc
+    echo "已关闭通知同步震动（sync_vibration_with_notification=0），阻断 NMS 与 MediaProvider 级联死锁。"
+    exit 0
+  else
+    echo "关闭通知同步震动未生效，请检查系统设置状态。"
+    exit 1
+  fi
+  ;;
+sync_vib_on)
+  if sync_vib_restore force; then
+    update_module_desc
+    echo "已恢复三星原厂通知同步震动（sync_vibration_with_notification=1）。"
+    exit 0
+  else
+    echo "恢复通知同步震动未生效，请检查系统设置状态。"
+    exit 1
+  fi
+  ;;
 stop)
   p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
   if alive "$p"; then
@@ -662,6 +698,8 @@ _sc_off_since=0
 last_kswapd_cpu=0
 ss_heap_high_count=0
 thermal_hot_streak=0
+_th_last_log_ts=0
+_th_last_log_temp=0
 _idle_cpu_snap=""
 _idle_cpu_ts=0
 _idle_spin_pkg=""

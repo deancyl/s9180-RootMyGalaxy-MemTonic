@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# uninstall.sh —— RMG MemTonic v2.0.11 卸载清理
+# uninstall.sh —— RMG MemTonic v2.0.12 卸载清理
 # 停止守护与全部子进程，统一还原所有优先级 / 亲和 / 提权改动，删除运行时文件，
 # 并清理早期遗留在 /data/local/tmp 的文件。
 
@@ -36,9 +36,8 @@ fi
 # Source the runtime constants/files early so the restore helpers can find their
 # $RUN/*.bak before the run directory is removed.
 . "$MODDIR/scripts/mt_lib.sh" 2>/dev/null
-# v1.13.19: 与 memtonic.sh stop 共用同一份清场序列（storm / flush / bt / bt2 /
-# camera_vip / camera_affinity / gc_boost / shield_fg / affinity(cgroup.procs) /
-# rogue / rayneo）。必须在 rm -rf run 之前执行，否则清单随目录一起消失。
+# v1.13.19: 与 memtonic.sh stop 共用同一份清场序列（storm / camera /
+# shield_fg / rogue / cnss_diag / cpuctl / zram_wbl / sync_vib）。必须在 rm -rf run 之前执行，否则清单随目录一起消失。
 restore_all_on_exit
 
 # 3. 删除运行时文件与历史遗留

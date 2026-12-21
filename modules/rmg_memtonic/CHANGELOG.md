@@ -1,3 +1,22 @@
+## [v2.0.12] - 2026-12-21 (versionCode=82, vc82)
+
+### 白话速览
+- 删掉了 WebUI 里写死的“眼镜相关治理”和无用残留代码，换成了真正能帮你揪出耗电与卡顿隐患的**蓝牙链路能耗**和**媒体库健康状态**实时监控；新增**通知同步震动防死锁**一键开关（防止系统更新后误开再次拖死系统），同时让息屏耗电哨兵也能盯住异常高耗的前台服务（FGS），并给温控日志加上 10 分钟节流防刷屏。
+
+### 变更明细
+- **剔除智能眼镜冗余项（`mt_lib.sh` / `webroot/index.html` / `uninstall.sh`）**：
+  - 删除 `mt_lib.sh` 中无引用的死变量 `RAYNEO_PKG`；保留 `com.rayneo.venus.pub` 并补齐 `com.alibaba.wow` 于后台通用白名单 `WHITELIST_PKGS` 静默免伤；
+  - 删除 WebUI 静态写死的 `#st_rayneo` 行，使模块更通用简洁。
+- **新增「通知同步震动防死锁」WebUI 开关（`mt_lib.sh` / `memtonic.sh` / `webroot/index.html`）**：
+  - 新增 `sync_vib_set_off()`、`sync_vib_restore()` 及 CLI 子命令 `sync_vib_off` / `sync_vib_on`；
+  - WebUI「内存与保护」实时显示 `sync_vibration_with_notification` 状态（`0` 已防护 / `1` 存在死锁风险），「更多操作」提供一键切换；仅在用户通过按钮将 `1→0` 时记录 `$RUN/sync_vib.orig`（`boot_id` 变更不删该备份），`stop`/卸载仅按备份还原，绝不覆盖用户原为 `0` 的手动设置。
+- **新增蓝牙链路与媒体库健康动态观测（`webroot/index.html`）**：
+  - 仅在打开 WebUI 刷新时只读采集，零后台轮询、零新增唤醒，严格并入现有 `parts[13]`（保持 14 分段契约不变）；
+  - 实时展示已连蓝牙 ACL/LE 设备数、`com.android.bluetooth` 累计 CPU 时长，以及 `MediaProvider` `external.db` 体积与最近全盘扫描耗时（DB ≥60MB 或扫描 ≥30s 标黄预警）。
+- **哨兵增强与日志降噪（`memtonic.sh` / `webroot/index.html`）**：
+  - `idle_drain_sentinel()` 补齐高门槛息屏 FGS（`oom_score_adj <= 200`、未冻结、非 `/top-app`、单核 CPU ≥25% 连续 2 轮、非通话中）只读观测，复用 `$IDLE_SPIN_FLAG` 增加 `kind=fgs|bg` 字段；
+  - `thermal_sentinel()` 增加 600s 日志节流（首次必记，或升温 ≥1.0°C 补记），保留 `thermal_alert.flag` 每轮实时刷新。
+
 ## [v2.0.11] - 2026-12-17 (versionCode=81, vc81)
 
 ### 白话速览
