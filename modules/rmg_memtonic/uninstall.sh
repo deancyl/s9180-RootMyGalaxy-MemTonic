@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# uninstall.sh —— RMG MemTonic v2.0.12 卸载清理
+# uninstall.sh —— RMG MemTonic v2.0.13 卸载清理
 # 停止守护与全部子进程，统一还原所有优先级 / 亲和 / 提权改动，删除运行时文件，
 # 并清理早期遗留在 /data/local/tmp 的文件。
 
@@ -7,21 +7,28 @@
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/rmg_memtonic
 
-# 1. 终止守护与全部子进程
-# v1.13.19: 原实现只遍历 memtonic.pid / guard.pid 两个 pid 文件，cpu_guard.sh、
-# fluency_shield.sh、vk_injector.sh 三个子守护不会被终止；紧随其后的 rm -rf run 又会
-# 删光所有 pid 文件与还原清单 → 孤儿无主、无法再 stop、清单丢失（11-08 审计 P0-1）。
-# 现与 memtonic.sh stop 对齐：pid 文件 + pkill 双保险。
-for pf in "$MODDIR/run/memtonic.pid" "$MODDIR/run/fluencyshield.pid"; do
-  p=$(cat "$pf" 2>/dev/null); p=${p%%:*}
-  if [ -n "$p" ] && [ -d "/proc/$p" ] && grep -q -E '(memtonic|fluency_shield)' "/proc/$p/cmdline" 2>/dev/null; then
+# Source the runtime constants/files early so alive_pidfile / kill_verified_script
+# and restore helpers can be reused before the run directory is removed.
+. "$MODDIR/scripts/mt_lib.sh" 2>/dev/null
+
+# 1. 终止守护与全部子进程（v2.0.13: pid:starttime 校验 + NUL argv 精确清场）
+for _up in "memtonic.pid:memtonic" "fluencyshield.pid:fluency_shield"; do
+  _up_f="$MODDIR/run/${_up%%:*}"; _up_pat="${_up#*:}"
+  if command -v alive_pidfile >/dev/null 2>&1; then
+    p=$(alive_pidfile "$_up_f" "$_up_pat")
+  else
+    p=$(cat "$_up_f" 2>/dev/null); p=${p%%:*}
+  fi
+  if [ -n "$p" ] && [ -d "/proc/$p" ] && grep -q "$_up_pat" "/proc/$p/cmdline" 2>/dev/null; then
     kill "$p" 2>/dev/null
     sleep 1
-    [ -d "/proc/$p" ] && grep -q -E '(memtonic|fluency_shield)' "/proc/$p/cmdline" 2>/dev/null && kill -9 "$p" 2>/dev/null
+    [ -d "/proc/$p" ] && grep -q "$_up_pat" "/proc/$p/cmdline" 2>/dev/null && kill -9 "$p" 2>/dev/null
   fi
 done
-pkill -9 -f "scripts/fluency_shield.sh" 2>/dev/null
-pkill -9 -f "scripts/memtonic.sh" 2>/dev/null
+if command -v kill_verified_script >/dev/null 2>&1; then
+  kill_verified_script "scripts/fluency_shield.sh" KILL
+  kill_verified_script "scripts/memtonic.sh" KILL
+fi
 
 # 2. 还原清单中尚未还原的 tid（若有）——卸载不能把别的应用留在降优先级状态
 RLST=/data/local/tmp/memtonic_storm_renice.lst
@@ -33,11 +40,7 @@ if [ -s "$RLST" ]; then
   done < "$RLST"
 fi
 
-# Source the runtime constants/files early so the restore helpers can find their
-# $RUN/*.bak before the run directory is removed.
-. "$MODDIR/scripts/mt_lib.sh" 2>/dev/null
-# v1.13.19: 与 memtonic.sh stop 共用同一份清场序列（storm / camera /
-# shield_fg / rogue / cnss_diag / cpuctl / zram_wbl / sync_vib）。必须在 rm -rf run 之前执行，否则清单随目录一起消失。
+# 3. 统一清场（已在顶部 source mt_lib.sh；必须在 rm -rf run 之前执行）
 restore_all_on_exit
 
 # 3. 删除运行时文件与历史遗留

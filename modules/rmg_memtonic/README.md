@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.12 (vc82) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.13 (vc83) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.13 (vc83)（2026-12-24）**：基于真机只读取证的**P0/P1 安全与稳定性加固**。① **根治 `scan_extreme_rogue()` 动态 `eval` 泄漏**：改用 `rogue_snap.tsv`/`rogue_track.tsv` 双快照替代 `_ticks_${pid}` 变量（消除运行 2d12h 后多占 ~11.8 MB `VmData`）；② **全链路 `pid:starttime` 校验**：新增 `write_pidfile_st()`/`alive_pidfile()` 覆盖 `memtonic.pid` 与 `fluencyshield.pid`，防 PID 复用误杀/误判；③ **根治 `pkill -f` 子串误杀**：新增按 NUL 分隔 `argv[0]/argv[1]` 精确校验的 `kill_verified_script()` 统一替换 `memtonic.sh`/`service.sh`/`uninstall.sh` 裸 `pkill -9 -f`；④ **`maintenance()` 超时与锁 `trap`**：`compact_memory` 加 `timeout -k 3 15` 并在子 shell 内通过 `trap` 确保释放 `compact.lock`；⑤ **`capture_incident()` 限流与 `rollback` 复用**：增加原子锁与 30s 冷却防并发风暴；新增 `rollback_enabling_count()` 消除 `memtonic.sh` 重复内联 `dumpsys rollback`。
 
 - **v2.0.12 (vc82)（2026-12-21）**：基于 56.8 小时真机全量取证的**精简零副作用增强**。① **剔除智能眼镜冗余项**：移除 WebUI 静态写死的「眼镜相关治理」行与 `mt_lib.sh` 死变量 `RAYNEO_PKG`，改为后台 `WHITELIST_PKGS` 静默保护（雷鸟 + 千问）；② **新增「通知同步震动防死锁」WebUI 开关**：状态感知 + 一键托管 `sync_vibration_with_notification=0`，阻断 `NMS -> MediaProvider` 级联 Watchdog 卡死（仅当模块由 `1→0` 时记录 `run/sync_vib.orig`，不覆盖用户原为 `0` 的状态）；③ **蓝牙链路与媒体库健康动态观测**：WebUI「运行状态与限制」实时展示已连蓝牙设备数、`com.android.bluetooth` 累计 CPU、`external.db` 体积与最近全盘扫描耗时（严格保持 14 分段契约，0 后台轮询）；④ **哨兵精修**：`idle_drain_sentinel` 补齐高门槛息屏 FGS（单核 ≥25% 连续 2 轮，非通话）只读观测；`thermal_sentinel` 增加 600s 日志节流防刷屏。
 - **v2.0.11 (vc81)（2026-12-17）**：新增**息屏隐性耗电与“冻结真空”只读观测哨兵**（0 新增唤醒、亮屏 0-fork 跳过、纯 WebUI+日志展示、零强杀）。搭车现有息屏 300s 循环监测持续 ≥10min 的非前台未冻结单核空转（≥15%）与息屏高频 GPS 定位，命中空转时低频定性三星/NoActive 系统外衣冻结真空（`sys_exempt`），并在 WebUI 状态概览行与首屏告警卡片直出治理指引。

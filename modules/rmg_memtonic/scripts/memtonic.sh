@@ -1,10 +1,12 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.12（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.13（SM-S9180 内存与异常主守护）
 #
-# v2.0.12 精简零副作用增强（全链路实机验证）：
-# 1. 剔除历史智能眼镜死变量与静态行，改由通用白名单静默保护，WebUI 替换为蓝牙链路与媒体库健康动态观测；
-# 2. 新增「通知同步震动防死锁」WebUI 状态感知与一键托管开关（不覆盖用户原为 0 的状态，按需无损还原）；
-# 3. 息屏隐性耗电哨兵补齐高门槛 FGS(>=25%) 只读观测；温控日志增加 10 分钟节流防刷屏；零新增后台唤醒。
+# v2.0.13 安全与稳定性加固（实机只读取证驱动）：
+# 1. PIDF 全链路校验 pid:starttime（覆盖 memtonic.pid 与 fluencyshield.pid），根治 PID 复用误判；
+# 2. maintenance() 增加 timeout -k 3 15 与局部子 shell trap 释放 compact.lock；
+# 3. 淘汰裸 pkill -9 -f，改为 NUL 分隔 argv[0]/argv[1] 精确校验后再发信号；
+# 4. scan_extreme_rogue() 移除动态 eval _ticks_${pid}，改用双 TSV 快照彻底根治 mksh VmData 泄漏（实机 2d12h 多占 ~11.8MB）；
+# 5. capture_incident() 增加原子锁与 30s 冷却防并发风暴；复用 rollback_enabling_count() 消除重复内联。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -51,16 +53,26 @@ maintenance() {
     rm -rf "$LOCK" 2>/dev/null
     mkdir "$LOCK" 2>/dev/null || { log "[$tag] 无法获取锁"; return 1; }
   fi
-  echo $$ > "$LOCK/pid"
-  log "[$tag] 开始 free=${_mf_free}KB avail=${_mf_avail}KB psi_mem=$(psi_val memory some)"
-  if echo 1 > /proc/sys/vm/compact_memory 2>/dev/null; then
-    _MAINT_DID_COMPACT=1
-    log "[$tag] 内存压实完成"
-  else
-    log "[$tag] 内存压实失败"
-  fi
-  log "[$tag] 结束 avail=$(avail_kb)KB"
-  rm -rf "$LOCK" 2>/dev/null
+  (
+    echo "$$" > "$LOCK/pid" 2>/dev/null
+    trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
+    log "[$tag] 开始 free=${_mf_free}KB avail=${_mf_avail}KB psi_mem=$(psi_val memory some)"
+    if command -v timeout >/dev/null 2>&1; then
+      _cm_cmd="timeout -k 3 15 sh -c"
+    else
+      _cm_cmd="sh -c"
+    fi
+    if $_cm_cmd 'echo 1 > /proc/sys/vm/compact_memory' 2>/dev/null; then
+      log "[$tag] 内存压实完成"
+      _cm_rc=0
+    else
+      _cm_rc=$?
+      log "[$tag] 内存压实失败或超时(rc=$_cm_rc)"
+    fi
+    log "[$tag] 结束 avail=$(avail_kb)KB"
+    exit "$_cm_rc"
+  )
+  [ "$?" -eq 0 ] && _MAINT_DID_COMPACT=1
 }
 
 compact_fail_now() {
@@ -318,7 +330,18 @@ EOF
   return 0
 }
 
-# scan_extreme_rogue: 高门槛极端 CPU+IO 熔断器
+# scan_extreme_rogue: 高门槛极端 CPU+IO 熔断器（v2.0.13: 双 TSV 快照替代动态 eval，零 VmData 泄漏）
+_rogue_track_remove() {
+  _rtr_p=$1
+  [ -f "$ROGUE_TRACK" ] || return 0
+  awk -v p="$_rtr_p" '$1 != p' "$ROGUE_TRACK" > "$ROGUE_TRACK.t" 2>/dev/null
+  if [ -s "$ROGUE_TRACK.t" ]; then
+    mv "$ROGUE_TRACK.t" "$ROGUE_TRACK" 2>/dev/null
+  else
+    rm -f "$ROGUE_TRACK.t" "$ROGUE_TRACK" 2>/dev/null
+  fi
+}
+
 scan_extreme_rogue() {
   _cur_rogue_ts=$1
   _time_span=$((_cur_rogue_ts - ${last_rogue_scan_ts:-$((_cur_rogue_ts - 180))}))
@@ -335,85 +358,120 @@ scan_extreme_rogue() {
     }
     {
       sub(/^[0-9]+ \([^)]*\) /,"")
-      print pid, $10, $12+$13
+      if (pid ~ /^[0-9]+$/) print pid, $10+0, $12+$13+0
     }
   ' /proc/[0-9]*/stat 2>/dev/null)
 
-  while read -r _p _flt _ticks; do
-    case "$_p" in ''|*[!0-9]*) continue;; esac
-    [ -d "/proc/$_p" ] || continue
+  _snap_tmp="$ROGUE_SNAP.tmp.$$"
+  printf '%s\n' "$_cur_stats" > "$_snap_tmp" 2>/dev/null
 
-    eval "_pt=\${_ticks_${_p}:-}"
-    eval "_pf=\${_flt_${_p}:-}"
-    eval "_ticks_${_p}=\$_ticks"
-    eval "_flt_${_p}=\$_flt"
-    [ -z "$_pt" ] && continue
+  if [ ! -s "$ROGUE_SNAP" ]; then
+    mv "$_snap_tmp" "$ROGUE_SNAP" 2>/dev/null
+    return 0
+  fi
 
-    _d_ticks=$((_ticks - _pt))
-    _d_flt=$((_flt - _pf))
-    [ "$_d_ticks" -lt 0 ] && continue
+  _eval_lines=$(
+    {
+      echo "===SNAP==="
+      cat "$ROGUE_SNAP" 2>/dev/null
+      echo "===TRACK==="
+      [ -r "$ROGUE_TRACK" ] && cat "$ROGUE_TRACK" 2>/dev/null
+      echo "===CUR==="
+      cat "$_snap_tmp" 2>/dev/null
+    } | awk -v span="$_time_span" '
+      $0=="===SNAP==="  { sec=1; next }
+      $0=="===TRACK===" { sec=2; next }
+      $0=="===CUR==="   { sec=3; next }
+      sec==1 && NF>=3 { pt[$1]=$3+0; pf[$1]=$2+0; next }
+      sec==2 && NF>=4 { hc[$1]=$2+0; lc[$1]=$3+0; rg[$1]=$4+0; next }
+      sec==3 && NF>=3 {
+        p=$1; flt=$2+0; ticks=$3+0
+        if (!(p in pt)) next
+        dt = ticks - pt[p]
+        if (dt < 0) next
+        df = flt - pf[p]
+        pct = int(dt / span)
+        is_r = (p in rg) ? rg[p] : 0
+        if (is_r == 1 || pct >= 150) {
+          h = (p in hc) ? hc[p] : 0
+          l = (p in lc) ? lc[p] : 0
+          print p, pct, df, h, l, is_r
+        }
+      }
+    '
+  )
 
-    eval "_is_r=\${_rogue_${_p}:-0}"
-    _cpu_pct=$(( _d_ticks / _time_span ))
+  mv "$_snap_tmp" "$ROGUE_SNAP" 2>/dev/null
 
-    if [ "$_is_r" = "1" ]; then
-      _p_pkg=$(pkg_of "$_p")
-      if [ "$_p_pkg" = "$_focus_pkg" ] || is_in_top_app_cgroup "$_p"; then
-        restore_one_rogue "$_p" "$_p_pkg"
-      elif [ "$_cpu_pct" -lt 30 ]; then
-        eval "_lcnt=\${_lcnt_${_p}:-0}"
-        _lcnt=$((_lcnt + 1))
-        eval "_lcnt_${_p}=\$_lcnt"
-        if [ "$_lcnt" -ge 2 ]; then
+  _track_tmp="$ROGUE_TRACK.tmp.$$"
+  : > "$_track_tmp" 2>/dev/null
+
+  if [ -n "$_eval_lines" ]; then
+    while read -r _p _cpu_pct _d_flt _hcnt _lcnt _is_r; do
+      case "$_p" in ''|*[!0-9]*) continue;; esac
+      [ -d "/proc/$_p" ] || continue
+
+      if [ "$_is_r" = "1" ]; then
+        _p_pkg=$(pkg_of "$_p")
+        if [ "$_p_pkg" = "$_focus_pkg" ] || is_in_top_app_cgroup "$_p"; then
           restore_one_rogue "$_p" "$_p_pkg"
+        elif [ "$_cpu_pct" -lt 30 ]; then
+          _lcnt=$((_lcnt + 1))
+          if [ "$_lcnt" -ge 2 ]; then
+            restore_one_rogue "$_p" "$_p_pkg"
+          else
+            echo "$_p 0 $_lcnt 1" >> "$_track_tmp" 2>/dev/null
+          fi
+        else
+          echo "$_p 0 0 1" >> "$_track_tmp" 2>/dev/null
         fi
-      else
-        eval "_lcnt_${_p}=0"
+        continue
       fi
-      continue
-    fi
 
-    if [ "$_cpu_pct" -lt 150 ]; then
-      eval "_hcnt_${_p}=0"
-      continue
-    fi
+      is_app_uid "$_p" >/dev/null || continue
+      _p_pkg=$(pkg_of "$_p")
+      case "$_p_pkg" in ''|*" "*) continue;; esac
+      in_whitelist "$_p_pkg" && continue
+      [ "$_p_pkg" = "$_focus_pkg" ] && continue
+      is_in_top_app_cgroup "$_p" && continue
+      is_foreground_service "$_p" && continue
+      [ "$_d_flt" -gt 200 ] && continue
 
-    is_app_uid "$_p" >/dev/null || continue
-    _p_pkg=$(pkg_of "$_p")
-    case "$_p_pkg" in ''|*" "*) continue;; esac
-    in_whitelist "$_p_pkg" && continue
-    [ "$_p_pkg" = "$_focus_pkg" ] && continue
-    is_in_top_app_cgroup "$_p" && continue
-    is_foreground_service "$_p" && continue
-    [ "$_d_flt" -gt 200 ] && continue
-
-    eval "_hcnt=\${_hcnt_${_p}:-0}"
-    _hcnt=$((_hcnt + 1))
-    eval "_hcnt_${_p}=\$_hcnt"
-
-    if [ "$_cpu_pct" -ge 350 ] || [ "$_hcnt" -ge 3 ]; then
-      _orig_nice=$(nice_of "$_p")
-      case "$_orig_nice" in ''|*[!0-9-]*) _orig_nice=0;; esac
-      apply_rogue_mitigation "$_p" "$_p_pkg"
-      echo "$_p $_orig_nice $_p_pkg" >> "$ROGUE_LST" 2>/dev/null
-      eval "_rogue_${_p}=1 _hcnt_${_p}=0 _lcnt_${_p}=0"
-      logx W "event=cpu_rogue_intervene pid=$_p pkg=$_p_pkg cpu=${_cpu_pct}% majflt_delta=$_d_flt"
-      update_module_desc
-    fi
-  done <<EOF
-$_cur_stats
+      _hcnt=$((_hcnt + 1))
+      if [ "$_cpu_pct" -ge 350 ] || [ "$_hcnt" -ge 3 ]; then
+        _orig_nice=$(nice_of "$_p")
+        case "$_orig_nice" in ''|*[!0-9-]*) _orig_nice=0;; esac
+        apply_rogue_mitigation "$_p" "$_p_pkg"
+        echo "$_p $_orig_nice $_p_pkg" >> "$ROGUE_LST" 2>/dev/null
+        echo "$_p 0 0 1" >> "$_track_tmp" 2>/dev/null
+        logx W "event=cpu_rogue_intervene pid=$_p pkg=$_p_pkg cpu=${_cpu_pct}% majflt_delta=$_d_flt"
+        update_module_desc
+      else
+        echo "$_p $_hcnt 0 0" >> "$_track_tmp" 2>/dev/null
+      fi
+    done <<EOF
+$_eval_lines
 EOF
+  fi
+
+  if [ -s "$_track_tmp" ]; then
+    mv "$_track_tmp" "$ROGUE_TRACK" 2>/dev/null
+  else
+    rm -f "$_track_tmp" "$ROGUE_TRACK" 2>/dev/null
+  fi
 
   if [ -s "$ROGUE_LST" ]; then
     _tmp_rl="$RUN/rogue_tmp_$$"
     while read -r _rpid _ron _rpkg; do
       if [ -d "/proc/$_rpid" ]; then
         echo "$_rpid $_ron $_rpkg" >> "$_tmp_rl" 2>/dev/null
-      else
-        eval "unset _ticks_${_rpid} _flt_${_rpid} _hcnt_${_rpid} _lcnt_${_rpid} _rogue_${_rpid}"
       fi
     done < "$ROGUE_LST"
-    if [ -f "$_tmp_rl" ]; then mv "$_tmp_rl" "$ROGUE_LST" 2>/dev/null; else rm -f "$ROGUE_LST" 2>/dev/null; fi
+    if [ -s "$_tmp_rl" ]; then
+      mv "$_tmp_rl" "$ROGUE_LST" 2>/dev/null
+    else
+      rm -f "$_tmp_rl" "$ROGUE_LST" 2>/dev/null
+    fi
   fi
 }
 
@@ -430,7 +488,7 @@ restore_one_rogue() {
   if [ -f "$ROGUE_LST" ]; then
     grep -v "^$_rp " "$ROGUE_LST" > "$ROGUE_LST.t" 2>/dev/null && mv "$ROGUE_LST.t" "$ROGUE_LST" 2>/dev/null
   fi
-  eval "_rogue_${_rp}=0 _hcnt_${_rp}=0 _lcnt_${_rp}=0"
+  _rogue_track_remove "$_rp"
   logx I "act=rogue_restore pid=$_rp pkg=$_rpkg msg=高负载回落或切回前台_无损还原"
   update_module_desc
 }
@@ -573,18 +631,16 @@ sync_vib_on)
   fi
   ;;
 stop)
-  p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
-  if alive "$p"; then
+  p=$(alive_pidfile "$PIDF" "memtonic")
+  if [ -n "$p" ]; then
     kill "$p" 2>/dev/null
     sleep 1
-    alive "$p" && kill -9 "$p" 2>/dev/null
+    alive_pidfile "$PIDF" "memtonic" >/dev/null && kill -9 "$p" 2>/dev/null
   fi
-  fs=$(cat "$RUN/fluencyshield.pid" 2>/dev/null); fs=${fs%%:*}
-  if [ -n "$fs" ] && [ -d "/proc/$fs" ] && grep -q fluency_shield "/proc/$fs/cmdline" 2>/dev/null; then kill -9 "$fs" 2>/dev/null; fi
-  for _mp in $(pgrep -f "scripts/memtonic.sh" 2>/dev/null); do
-    [ "$_mp" != "$$" ] && kill -9 "$_mp" 2>/dev/null
-  done
-  pkill -9 -f fluency_shield.sh 2>/dev/null
+  fs=$(alive_pidfile "$RUN/fluencyshield.pid" "fluency_shield")
+  [ -n "$fs" ] && kill -9 "$fs" 2>/dev/null
+  kill_verified_script "rmg_memtonic/scripts/memtonic.sh" KILL
+  kill_verified_script "rmg_memtonic/scripts/fluency_shield.sh" KILL
   rm -f "$PIDF" "$GUARD_PIDF" "$RUN/fluencyshield.pid"
   restore_all_on_exit
   logx E "event=stop"
@@ -593,15 +649,15 @@ stop)
   exit 0
   ;;
 status)
-  p=$(cat "$PIDF" 2>/dev/null); p=${p%%:*}
-  if alive "$p"; then
+  p=$(alive_pidfile "$PIDF" "memtonic")
+  if [ -n "$p" ]; then
     echo "主守护：运行中 pid=$p"
   else
     echo "主守护：未运行"
     rm -f "$PIDF" 2>/dev/null
   fi
-  fs=$(cat "$RUN/fluencyshield.pid" 2>/dev/null); fs=${fs%%:*}
-  if [ -n "$fs" ] && [ -d "/proc/$fs" ] && grep -q fluency_shield "/proc/$fs/cmdline" 2>/dev/null; then
+  fs=$(alive_pidfile "$RUN/fluencyshield.pid" "fluency_shield")
+  if [ -n "$fs" ]; then
     echo "实时护盾：运行中 pid=$fs"
   else
     echo "实时护盾：未运行"
@@ -619,14 +675,14 @@ status)
 esac
 
 # ---- 守护模式 ----
-_existing=$(cat "$PIDF" 2>/dev/null); _existing=${_existing%%:*}
-if [ -n "$_existing" ] && [ -d "/proc/$_existing" ] && grep -q memtonic "/proc/$_existing/cmdline" 2>/dev/null; then
+_existing=$(alive_pidfile "$PIDF" "memtonic")
+if [ -n "$_existing" ]; then
   logx W "event=start_rejected reason=already_running pid=$_existing msg=请先stop再start"
   echo "已有实例运行中 (pid=$_existing)，请先执行 stop。"
   exit 1
 fi
 check_root_liveness
-echo "$$:$(pid_starttime $$)" > "$PIDF"
+write_pidfile_st "$PIDF" "$$"
 taskset -p 0f $$ >/dev/null 2>&1
 logx E "event=start ver=$MT_VERSION pid=$$ mode=DualDaemon(memtonic+fluency_shield)"
 boot_postmortem
@@ -675,10 +731,11 @@ ss_heap_probe startup
 update_module_desc
 
 # 仅拉起实时流畅护盾子进程
-pkill -9 -f fluency_shield.sh 2>/dev/null
+kill_verified_script "rmg_memtonic/scripts/fluency_shield.sh" KILL
 nohup sh "$MODDIR/scripts/fluency_shield.sh" >/dev/null 2>&1 &
-echo "$!" > "$RUN/fluencyshield.pid"
-logx E "event=fluencyshield_launched pid=$(cat "$RUN/fluencyshield.pid") msg=实时流畅护盾已启动"
+_fs_child=$!
+write_pidfile_st "$RUN/fluencyshield.pid" "$_fs_child"
+logx E "event=fluencyshield_launched pid=$_fs_child msg=实时流畅护盾已启动"
 
 # 初始化时间线变量
 IFS='. ' read -r _init_ts _ < /proc/uptime 2>/dev/null
@@ -836,12 +893,14 @@ while true; do
     ss_heap_probe 30min
     _cur_heap=$(cat "$SS_HEAP_KB_FILE" 2>/dev/null)
     case "$_cur_heap" in ''|*[!0-9]*) _cur_heap=0;; esac
+    _rb_checked_this_round=0
     if [ "$_cur_heap" -ge 450560 ]; then
       ss_heap_high_count=$((ss_heap_high_count + 1))
       if [ "$ss_heap_high_count" -ge 2 ]; then
-        _rb_cnt=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
-        case "$_rb_cnt" in ''|*[!0-9]*) _rb_cnt=0;; esac
+        _rb_cnt=$(rollback_enabling_count)
+        _rb_checked_this_round=1
         if [ "$_rb_cnt" -eq 0 ]; then
+          [ -f "$RUN/reboot_suppressed.flag" ] && rm -f "$RUN/reboot_suppressed.flag" 2>/dev/null
           echo "advised=$(date '+%m-%d %H:%M:%S') reason=ss_heap_high heap_kb=$_cur_heap" > "$RUN/soft_reboot_advised.flag" 2>/dev/null
           notify_alert advise "MemTonic: system_server Java堆持续过高($(( _cur_heap / 1024 ))MB)——建议择机手动软重启"
           logx W "warn=ss_heap_high heap_kb=$_cur_heap streak=$ss_heap_high_count suggest=soft_reboot"
@@ -861,7 +920,7 @@ while true; do
         esac
       fi
     fi
-    check_staged_rollback
+    [ "$_rb_checked_this_round" -eq 0 ] && check_staged_rollback
     check_rollback_disarm
   fi
 

@@ -33,12 +33,20 @@ if [ -f "$MODDIR/disable" ]; then
 fi
 
 is_pid_alive() {
-  local pf="$1" pat="$2" p=""
+  local pf="$1" pat="$2" raw="" p="" rec="" cur=""
   [ -r "$pf" ] || return 1
-  read -r p < "$pf" 2>/dev/null
+  IFS= read -r raw < "$pf" 2>/dev/null
+  p="${raw%%:*}"
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$p/cmdline" ] || return 1
   grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null || return 1
+  case "$raw" in
+    *:*)
+      rec="${raw#*:}"
+      cur=$(awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$p/stat" 2>/dev/null)
+      [ -n "$rec" ] && [ "$cur" = "$rec" ] || return 1
+      ;;
+  esac
   echo "$p"
   return 0
 }

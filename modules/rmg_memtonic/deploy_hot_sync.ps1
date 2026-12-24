@@ -1,4 +1,8 @@
-# deploy_hot_sync.ps1 —— RMG MemTonic v1.13.22 热更新部署与实机验证脚本
+# [DEPRECATED / 历史冻结脚本，请勿执行]
+# deploy_hot_sync.ps1 —— RMG MemTonic v1.13.22 热更新部署与实机验证脚本（已废弃）
+Write-Error "本脚本硬编码了已废弃的 D:\\Codex 路径及旧版 storm_guard.sh/cpu_guard.sh，已禁用。请使用现役热部署流程。"
+exit 1
+# --- 以下为历史原始内容（仅存档）---
 $ErrorActionPreference = "Stop"
 
 $adb = "D:\Google\Workspace\RootMyGalaxy\porting\tools\platform-tools\adb.exe"

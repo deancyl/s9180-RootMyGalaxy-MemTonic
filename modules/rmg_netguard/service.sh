@@ -15,12 +15,20 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 kill_by_pidfile() {
-  local pf="$1" pat="$2" p=""
+  local pf="$1" pat="$2" raw="" p="" rec="" cur=""
   if [ -r "$pf" ]; then
-    read -r p < "$pf" 2>/dev/null
+    IFS= read -r raw < "$pf" 2>/dev/null
+    p="${raw%%:*}"
     case "$p" in ''|*[!0-9]*) ;; *)
       if [ -r "/proc/$p/cmdline" ] && grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null; then
-        kill "$p" 2>/dev/null
+        case "$raw" in
+          *:*)
+            rec="${raw#*:}"
+            cur=$(awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$p/stat" 2>/dev/null)
+            [ -n "$rec" ] && [ "$cur" = "$rec" ] && kill "$p" 2>/dev/null
+            ;;
+          *) kill "$p" 2>/dev/null ;;
+        esac
       fi
       ;;
     esac
@@ -28,30 +36,62 @@ kill_by_pidfile() {
   fi
 }
 
-is_pid_alive() {
-  local pf="$1" pat="$2" p=""
-  [ -r "$pf" ] || return 1
-  read -r p < "$pf" 2>/dev/null
-  case "$p" in ''|*[!0-9]*) return 1 ;; esac
-  [ -r "/proc/$p/cmdline" ] || return 1
-  grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null
+_ng_matches_proc() {
+  local pid="$1" kind="$2" target="$3" raw="" a="" b="" n=0 tok=""
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  raw=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+  while IFS= read -r tok; do
+    n=$(( n + 1 ))
+    if [ "$n" -eq 1 ]; then a="$tok"
+    elif [ "$n" -eq 2 ]; then b="$tok"; break
+    fi
+  done <<EOF
+$raw
+EOF
+  if [ "$kind" = "inotifyd" ]; then
+    case "$a" in inotifyd|*/inotifyd) ;; *) return 1 ;; esac
+  else
+    case "$a" in sh|*/sh|mksh|*/mksh|bash|*/bash) ;; *) return 1 ;; esac
+  fi
+  case "$b" in "$MODDIR/scripts/$target"|*/rmg_netguard/scripts/"$target") return 0 ;; esac
+  return 1
 }
 
-# 清理旧版与现有残留进程（确保升级或重启时加载最新脚本）
+_ng_kill_proc() {
+  local kind="$1" target="$2" sig="${3:-TERM}" cands="" p=""
+  cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$target" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for p in $cands; do
+    [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
+    if _ng_matches_proc "$p" "$kind" "$target"; then
+      kill -s "$sig" "$p" 2>/dev/null || kill -"$sig" "$p" 2>/dev/null
+    fi
+  done
+}
+
+_ng_has_proc() {
+  local kind="$1" target="$2" cands="" p=""
+  cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$target" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for p in $cands; do
+    [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
+    _ng_matches_proc "$p" "$kind" "$target" && return 0
+  done
+  return 1
+}
+
+# 清理旧版与现有残留进程（确保升级或重启时加载最新脚本，NUL argv 精确校验防误杀）
 kill_by_pidfile "$RUN/inotify.pid" "on_agh.sh"
 kill_by_pidfile "$RUN/clash_inotify.pid" "on_clash.sh"
-pkill -f "on_agh.sh" 2>/dev/null
-pkill -f "on_clash.sh" 2>/dev/null
-for pat in "rmg_netguard/scripts/guard.sh" "rmg_netguard/scripts/netguard.sh"; do
-  pkill -f "$pat" 2>/dev/null
-done
+_ng_kill_proc inotifyd "on_agh.sh" TERM
+_ng_kill_proc inotifyd "on_clash.sh" TERM
+_ng_kill_proc sh "guard.sh" TERM
+_ng_kill_proc sh "netguard.sh" TERM
 _w=0
 while [ "$_w" -lt 15 ]; do
-  pgrep -f "rmg_netguard/scripts/netguard.sh" >/dev/null 2>&1 || break
+  _ng_has_proc sh "netguard.sh" || break
   sleep 0.1 2>/dev/null || sleep 1
   _w=$(( _w + 1 ))
 done
-pkill -9 -f "rmg_netguard/scripts/netguard.sh" 2>/dev/null
+_ng_kill_proc sh "netguard.sh" KILL
 
 # 每次启动/软重启/热部署时清除人工摘除标记，确保自动守卫闭环
 rm -f "$RUN/manual_detach" 2>/dev/null

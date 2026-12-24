@@ -1,3 +1,15 @@
+## [v2.0.13] - 2026-12-24 (versionCode=83, vc83)
+
+### 白话速览
+- 修复了一个会让主守护进程越跑越占内存的隐蔽泄漏（实机运行两天半多占约 11.8 MB），顺带把停启防误杀、PID 复用校验、息屏压实超时释放锁和黑匣子并发限流一次加固到位，日常功能与省电策略不变。
+
+### 技术细节
+- **根治 `scan_extreme_rogue()` 动态 `eval` 泄漏（`memtonic.sh`）**：移除 `_ticks_${_p}` / `_flt_${_p}` / `_hcnt_${_p}` / `_lcnt_${_p}` / `_rogue_${_p}` 动态变量，改为单次 `awk` 合并 `rogue_snap.tsv` + `rogue_track.tsv`，自动丢弃已退出 PID，彻底消除 mksh `VmData` 随运行时间膨胀。
+- **全链路 `pid:starttime` 校验（`mt_lib.sh` / `fluency_shield.sh` / `memtonic.sh` / `service.sh` / `uninstall.sh` / `action.sh`）**：`pid_starttime()` 改用去 `(comm)` 安全解析第 20 字段；新增 `write_pidfile_st()` / `alive_pidfile()` 覆盖 `memtonic.pid` 与 `fluencyshield.pid`，兼容旧格式裸 PID 平滑升级。
+- **根治 `pkill -f` 子串误杀与 Toybox `awk` 兼容（`mt_lib.sh` / `memtonic.sh` / `service.sh` / `uninstall.sh`）**：新增 `cmdline_matches_script()` 与 `kill_verified_script()`，采用 `ps -A -o PID,ARGS` 单次粗筛 + `tr '\0' '\n'` 精确解析 `argv[0]/argv[1]` 并跳过 `$$`/`$PPID`，根治 Android Toybox `awk 'BEGIN{RS="\0"}'` 静默失效缺陷（实机 S23U 基准：耗时 `13,250ms → 120ms`，提速 110 倍，误杀率 `0%`）。
+- **`maintenance()` 超时与锁 `trap`（`memtonic.sh`）**：`compact_memory` 写入包裹于 `timeout -k 3 15 sh -c` 与独立子 shell `trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM`。
+- **`capture_incident()` 限流与 `rollback` 复用（`mt_lib.sh` / `memtonic.sh`）**：增加 `$RUN/incident.lock` 与 30s 冷却防并发风暴；新增 `rollback_enabling_count()` 统一复用 `rollback_dump_get()`，并在同轮内用 `_rb_checked_this_round` 去重。
+
 ## [v2.0.12] - 2026-12-21 (versionCode=82, vc82)
 
 ### 白话速览

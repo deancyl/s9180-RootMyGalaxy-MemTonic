@@ -12,21 +12,55 @@ META_PKG="com.github.metacubex.clash.meta"
 IP_BIN="/system/bin/ip"
 [ -x "$IP_BIN" ] || IP_BIN="ip"
 
-for pair in "inotify.pid:on_agh.sh" "clash_inotify.pid:on_clash.sh"; do
-  pf="$RUN/${pair%%:*}"; pat="${pair#*:}"
-  if [ -r "$pf" ]; then
-    read -r p < "$pf" 2>/dev/null
-    case "$p" in [0-9]*)
-      if [ -r "/proc/$p/cmdline" ] && grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null; then
-        kill "$p" 2>/dev/null
-      fi
-      ;;
+_ng_kill_by_pidfile() {
+  local pf="$1" pat="$2" raw="" p="" rec="" cur=""
+  [ -r "$pf" ] || return 0
+  IFS= read -r raw < "$pf" 2>/dev/null
+  p="${raw%%:*}"
+  case "$p" in ''|*[!0-9]*) return 0 ;; esac
+  if [ -r "/proc/$p/cmdline" ] && grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null; then
+    case "$raw" in
+      *:*)
+        rec="${raw#*:}"
+        cur=$(awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$p/stat" 2>/dev/null)
+        [ -n "$rec" ] && [ "$cur" = "$rec" ] && kill "$p" 2>/dev/null
+        ;;
+      *) kill "$p" 2>/dev/null ;;
     esac
   fi
+}
+
+_ng_kill_proc() {
+  local kind="$1" target="$2" cands="" p="" raw="" a="" b="" n=0 tok=""
+  cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$target" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for p in $cands; do
+    [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
+    [ -r "/proc/$p/cmdline" ] || continue
+    raw=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null) || continue
+    a=""; b=""; n=0
+    while IFS= read -r tok; do
+      n=$(( n + 1 ))
+      if [ "$n" -eq 1 ]; then a="$tok"
+      elif [ "$n" -eq 2 ]; then b="$tok"; break
+      fi
+    done <<EOF
+$raw
+EOF
+    if [ "$kind" = "inotifyd" ]; then
+      case "$a" in inotifyd|*/inotifyd) ;; *) continue ;; esac
+    else
+      case "$a" in sh|*/sh|mksh|*/mksh|bash|*/bash) ;; *) continue ;; esac
+    fi
+    case "$b" in "$MODDIR/scripts/$target"|*/rmg_netguard/scripts/"$target") kill "$p" 2>/dev/null ;; esac
+  done
+}
+
+for pair in "inotify.pid:on_agh.sh" "clash_inotify.pid:on_clash.sh"; do
+  _ng_kill_by_pidfile "$RUN/${pair%%:*}" "${pair#*:}"
 done
-pkill -f "on_agh.sh" 2>/dev/null
-pkill -f "on_clash.sh" 2>/dev/null
-pkill -f "rmg_netguard/scripts/netguard.sh" 2>/dev/null
+_ng_kill_proc inotifyd "on_agh.sh"
+_ng_kill_proc inotifyd "on_clash.sh"
+_ng_kill_proc sh "netguard.sh"
 
 # 移除本模块注入的所有 -o tun+、NetCheck UID 绕过与 pref 15900/17500/24500 规则
 iptables -w -t nat -D ADGUARD_REDIRECT_DNS -o tun+ -j RETURN 2>/dev/null

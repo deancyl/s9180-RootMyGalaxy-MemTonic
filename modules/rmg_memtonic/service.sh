@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# service.sh —— RMG MemTonic v2.0.12
+# service.sh —— RMG MemTonic v2.0.13
 # 由 ksud 在每次临时 root 会话建立时自动调用，负责拉起 memtonic 守护循环
 # （护栏子进程 storm_guard.sh 由守护自身拉起，本脚本无需关心）。
 # 幂等性：已存在存活实例时不重复启动。
@@ -25,19 +25,36 @@ chmod 700 "$RUN" 2>/dev/null
 entry=$(cat "$PIDF" 2>/dev/null)
 p=${entry%%:*}
 st=${entry##*:}
-if [ -n "$p" ] && [ -d /proc/$p ] && grep -q memtonic /proc/$p/cmdline 2>/dev/null; then
-  cst=$(awk '{print $22}' /proc/$p/stat 2>/dev/null)
+if [ -n "$p" ] && [ -d "/proc/$p" ] && grep -q memtonic "/proc/$p/cmdline" 2>/dev/null; then
+  cst=$(awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$p/stat" 2>/dev/null)
   if [ "$cst" = "$st" ]; then
     exit 0
   fi
 fi
-# v1.13.19: 走到这里说明主进程已不在（或从未启动）。若 pid 文件此前存在，说明上一轮
-# 属异常终止——子守护可能仍是孤儿（父进程被 kill -9 后，cgroup/renice 干预仍在继续，
-# 且 `while kill -0 $PPID` 在 PPID→1 后恒真）。先清场再拉起，避免双实例并发调度。
-# 全新启动（无 pid 文件）不清场，避免误杀同一次冷启动中已拉起的子进程。
+# v2.0.13: ps 单次粗筛 + tr '\0' '\n' 精确校验 argv[0]/argv[1]（兼容 toybox awk，耗时 <100ms）
+_kill_mt_script() {
+  _ks_suf=$1
+  _ks_cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$_ks_suf" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for _ks_p in $_ks_cands; do
+    [ "$_ks_p" = "$$" ] || [ "$_ks_p" = "${PPID:-0}" ] && continue
+    [ -r "/proc/$_ks_p/cmdline" ] || continue
+    _ks_raw=$(tr '\0' '\n' < "/proc/$_ks_p/cmdline" 2>/dev/null) || continue
+    _ks_a=""; _ks_b=""; _ks_n=0
+    while IFS= read -r _ks_tok; do
+      _ks_n=$((_ks_n + 1))
+      if [ "$_ks_n" -eq 1 ]; then _ks_a=$_ks_tok
+      elif [ "$_ks_n" -eq 2 ]; then _ks_b=$_ks_tok; break
+      fi
+    done <<EOF
+$_ks_raw
+EOF
+    case "$_ks_a" in sh|*/sh|mksh|*/mksh|bash|*/bash) ;; *) continue ;; esac
+    case "$_ks_b" in "$_ks_suf"|*/"$_ks_suf") kill -9 "$_ks_p" 2>/dev/null ;; esac
+  done
+}
 if [ -n "$p" ]; then
-  pkill -9 -f "scripts/fluency_shield.sh" 2>/dev/null
-  pkill -9 -f "scripts/memtonic.sh" 2>/dev/null
+  _kill_mt_script "scripts/fluency_shield.sh"
+  _kill_mt_script "scripts/memtonic.sh"
 fi
 rm -f "$PIDF"
 nohup sh "$MODDIR/scripts/memtonic.sh" >/dev/null 2>&1 &

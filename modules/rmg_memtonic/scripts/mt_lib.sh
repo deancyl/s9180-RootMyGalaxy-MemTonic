@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.12)
-MT_VERSION="v2.0.12"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.13)
+MT_VERSION="v2.0.13"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -50,6 +50,10 @@ SS_SNAP_COOL=3600           # 非危机态快照每小时最多 1 个
 STORM_FLAG=$RUN/storm_active.flag
 RLST=/data/local/tmp/memtonic_storm_renice.lst
 ROGUE_LST=$RUN/cpu_rogue_renice.lst
+ROGUE_SNAP=$RUN/rogue_snap.tsv
+ROGUE_TRACK=$RUN/rogue_track.tsv
+INCIDENT_LOCK=$RUN/incident.lock
+INCIDENT_LAST_TS=$RUN/incident_last.ts
 DROPBOX=/data/system/dropbox
 DROPBOX_STATE=$RUN/dropbox_state.txt
 PERFHAL_TS_FILE=$RUN/perfhal_log_ts.txt
@@ -152,6 +156,79 @@ alive() {
   [ -d "/proc/$_pid" ] && grep -q memtonic "/proc/$_pid/cmdline" 2>/dev/null
 }
 
+pid_starttime() {
+  [ -r "/proc/$1/stat" ] && awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$1/stat" 2>/dev/null
+}
+
+write_pidfile_st() {
+  _wp_f=$1; _wp_p=$2
+  case "$_wp_p" in ''|*[!0-9]*) return 1;; esac
+  _wp_st=$(pid_starttime "$_wp_p")
+  if [ -n "$_wp_st" ]; then
+    echo "${_wp_p}:${_wp_st}" > "$_wp_f" 2>/dev/null
+  else
+    echo "$_wp_p" > "$_wp_f" 2>/dev/null
+  fi
+}
+
+# v2.0.13: 强制校验 pid + cmdline + starttime（防 PID 复用误杀/误判）；
+# 仅在旧格式无 ':' 时回退 cmdline 校验以兼容平滑升级。
+alive_pidfile() {
+  _ap_f=$1; _ap_pat=$2
+  [ -r "$_ap_f" ] || return 1
+  _ap_raw=""
+  IFS= read -r _ap_raw < "$_ap_f" 2>/dev/null
+  [ -n "$_ap_raw" ] || return 1
+  _ap_p=${_ap_raw%%:*}
+  case "$_ap_p" in ''|*[!0-9]*) return 1;; esac
+  [ -r "/proc/$_ap_p/cmdline" ] || return 1
+  grep -q "$_ap_pat" "/proc/$_ap_p/cmdline" 2>/dev/null || return 1
+  case "$_ap_raw" in
+    *:*)
+      _ap_rec=${_ap_raw#*:}
+      _ap_cur=$(pid_starttime "$_ap_p")
+      [ -n "$_ap_rec" ] && [ "$_ap_cur" = "$_ap_rec" ] || return 1
+      ;;
+  esac
+  echo "$_ap_p"
+  return 0
+}
+
+# v2.0.13: ps -A 单次粗筛 + tr '\0' '\n' 精确解析 argv[0]/argv[1]（兼容 toybox awk，耗时 <100ms），彻底根除 pkill -f 子串误杀。
+cmdline_matches_script() {
+  _cm_pid=$1; _cm_suffix=$2
+  [ -r "/proc/$_cm_pid/cmdline" ] || return 1
+  _cm_raw=$(tr '\0' '\n' < "/proc/$_cm_pid/cmdline" 2>/dev/null) || return 1
+  _cm_a=""; _cm_b=""; _cm_n=0
+  while IFS= read -r _cm_tok; do
+    _cm_n=$((_cm_n + 1))
+    if [ "$_cm_n" -eq 1 ]; then _cm_a=$_cm_tok
+    elif [ "$_cm_n" -eq 2 ]; then _cm_b=$_cm_tok; break
+    fi
+  done <<EOF
+$_cm_raw
+EOF
+  case "$_cm_a" in
+    sh|*/sh|mksh|*/mksh|bash|*/bash) ;;
+    *) return 1 ;;
+  esac
+  case "$_cm_b" in
+    "$_cm_suffix"|*/"$_cm_suffix") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+kill_verified_script() {
+  _kv_suffix=$1; _kv_sig=${2:-KILL}
+  _kv_cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$_kv_suffix" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for _kv_p in $_kv_cands; do
+    [ "$_kv_p" = "$$" ] || [ "$_kv_p" = "${PPID:-0}" ] && continue
+    if cmdline_matches_script "$_kv_p" "$_kv_suffix"; then
+      kill -s "$_kv_sig" "$_kv_p" 2>/dev/null || kill -"$_kv_sig" "$_kv_p" 2>/dev/null
+    fi
+  done
+}
+
 _CACHED_BL_NODE=""
 _BL_PROBE_LOGGED=0
 
@@ -222,9 +299,7 @@ psi_mem_pressure_high() {
   [ "$_p" -ge 15 ]
 }
 
-pid_starttime() {
-  [ -r "/proc/$1/stat" ] && awk '{print $22}' "/proc/$1/stat" 2>/dev/null
-}
+# pid_starttime 已上移至 alive_pidfile 附近（统一去 comm 括号安全解析第 20 字段）
 
 pkg_of() {
   _p=$1; [ -r "/proc/$_p/cmdline" ] || return 1
@@ -260,9 +335,14 @@ in_whitelist() {
 apply_rogue_mitigation() {
   _arm_pid=$1; _arm_pkg=$2
   [ -n "$_arm_pid" ] && [ -d "/proc/$_arm_pid" ] || return 0
-  renice -n 10 -p "$_arm_pid" >/dev/null 2>&1
+  _arm_cur=$(nice_of "$_arm_pid")
+  case "$_arm_cur" in ''|*[!0-9-]*) return 0;; esac
+  # 严格遵守增量语义与高优豁免：仅将 [0, 9] 区间进程精确推至 10，绝不降级高优或超调
+  if [ "$_arm_cur" -ge 0 ] && [ "$_arm_cur" -lt 10 ]; then
+    renice -n $((10 - _arm_cur)) -p "$_arm_pid" >/dev/null 2>&1
+  fi
   ionice -c 3 -p "$_arm_pid" >/dev/null 2>&1
-  logx W "act=rogue_ionice pid=$_arm_pid pkg=$_arm_pkg msg=后台极端占用_施加renice10与Idle_IO"
+  logx W "act=rogue_ionice pid=$_arm_pid pkg=$_arm_pkg orig_nice=$_arm_cur msg=后台极端占用_施加renice10与Idle_IO"
 }
 
 # v2.0.2 P0 修复：get_top_app_info 严格校验 Uid>=10000 与 oom_score_adj == 0，排除系统常驻绑定服务与Root子服务
@@ -315,15 +395,19 @@ is_in_top_app_cgroup() {
 }
 
 main_daemon_alive() {
-  _mp=$(cat "$PIDF" 2>/dev/null); _mp=${_mp%%:*}
-  case "$_mp" in ''|*[!0-9]*) return 1;; *) [ -d "/proc/$_mp" ] && grep -q memtonic "/proc/$_mp/cmdline" 2>/dev/null;; esac
+  alive_pidfile "$PIDF" "memtonic" >/dev/null
 }
 
 rollback_dump_get() { dumpsys rollback 2>/dev/null; }
 
+rollback_enabling_count() {
+  _rec_cnt=$(rollback_dump_get | grep -c 'state: enabling')
+  case "$_rec_cnt" in ''|*[!0-9]*) _rec_cnt=0;; esac
+  echo "$_rec_cnt"
+}
+
 check_staged_rollback() {
-  _rb_cnt=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
-  case "$_rb_cnt" in ''|*[!0-9]*) _rb_cnt=0;; esac
+  _rb_cnt=$(rollback_enabling_count)
   if [ "$_rb_cnt" -gt 0 ]; then
     logx W "warn=staged_rollback active_count=$_rb_cnt msg=检出待生效回滚会话_禁止软重启防丢Root"
     echo "rollback_count=$_rb_cnt ts=$(date '+%m-%d %H:%M:%S')" > "$RUN/reboot_suppressed.flag" 2>/dev/null
@@ -334,19 +418,41 @@ check_staged_rollback() {
 }
 
 capture_incident() {
+  _ci_reason=${1:-unknown}
+  _ci_now=$(date +%s 2>/dev/null)
+  case "$_ci_now" in ''|*[!0-9]*) _ci_now=0;; esac
+  _ci_last=0
+  [ -r "$INCIDENT_LAST_TS" ] && IFS= read -r _ci_last < "$INCIDENT_LAST_TS" 2>/dev/null
+  case "$_ci_last" in ''|*[!0-9]*) _ci_last=0;; esac
+  if [ "$_ci_now" -gt 0 ] && [ "$_ci_last" -gt 0 ] && [ $((_ci_now - _ci_last)) -lt 30 ]; then
+    logx S "event=incident_suppressed reason=$_ci_reason cooldown=30s"
+    return 0
+  fi
+  if ! mkdir "$INCIDENT_LOCK" 2>/dev/null; then
+    _ci_lp=$(cat "$INCIDENT_LOCK/pid" 2>/dev/null)
+    if [ -n "$_ci_lp" ] && [ -d "/proc/$_ci_lp" ]; then
+      logx S "event=incident_suppressed reason=$_ci_reason lock=busy"
+      return 0
+    fi
+    rm -rf "$INCIDENT_LOCK" 2>/dev/null
+    mkdir "$INCIDENT_LOCK" 2>/dev/null || return 0
+  fi
+  echo "$_ci_now" > "$INCIDENT_LAST_TS" 2>/dev/null
   _ts=$(date '+%Y%m%d_%H%M%S')
   _inc_file="$RUN/incident-${_ts}_$$.log"
   (
-    echo "=== INCIDENT SNAPSHOT: $_ts reason=$1 ==="
+    echo "$$" > "$INCIDENT_LOCK/pid" 2>/dev/null
+    trap 'rm -rf "$INCIDENT_LOCK" 2>/dev/null' EXIT INT TERM
+    echo "=== INCIDENT SNAPSHOT: $_ts reason=$_ci_reason ==="
     echo "--- UPTIME ---" && uptime 2>/dev/null
     echo "--- PSI ---" && cat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io 2>/dev/null
-    echo "--- ROLLBACK ACTIVE ---" && dumpsys rollback 2>/dev/null | grep -E '(enabling|committed)'
+    echo "--- ROLLBACK ACTIVE ---" && rollback_dump_get | grep -E '(enabling|committed)'
     echo "--- TOP 20 ---" && top -b -n 1 -m 20 2>/dev/null
     echo "--- CRASH LOGCAT ---" && logcat -b crash -d -t 60 2>/dev/null
     echo "--- RECENT DROPBOX ---" && ls -t /data/system/dropbox 2>/dev/null | grep -E 'crash|watchdog|anr|tombstone' | head -n 8
     echo "--- MEMTONIC LOG TAIL ---" && tail -c 65536 "$LOG" 2>/dev/null
   ) > "$_inc_file" 2>&1 &
-  logx E "event=incident_snapshot path=$_inc_file reason=$1"
+  logx E "event=incident_snapshot path=$_inc_file reason=$_ci_reason"
 }
 
 check_root_liveness() {
@@ -601,8 +707,7 @@ EOF
 }
 
 check_rollback_disarm() {
-  _rb_enabling=$(dumpsys rollback 2>/dev/null | grep -c 'state: enabling')
-  case "$_rb_enabling" in ''|*[!0-9]*) _rb_enabling=0;; esac
+  _rb_enabling=$(rollback_enabling_count)
   [ "$_rb_enabling" -gt 0 ] || return 0
   [ ! -f "$RUN/rollback_disarm.enable" ] && { logx W "warn=rollback_disarm_dryrun active_enabling=$_rb_enabling msg=发现enabling回滚但disarm未开启"; return 0; }
   for _j in /data/rollback/*/rollback.json; do
@@ -638,9 +743,14 @@ mem_blackbox() {
 }
 
 collect_stats() {
-  _st_pid=$(cat "$PIDF" 2>/dev/null); _st_pid=${_st_pid%%:*}
-  _st_state=stopped
-  case "$_st_pid" in ''|*[!0-9]*) _st_pid=NA;; *) [ -d "/proc/$_st_pid" ] && _st_state=running;; esac
+  _st_pid=$(alive_pidfile "$PIDF" "memtonic")
+  if [ -n "$_st_pid" ]; then
+    _st_state=running
+  else
+    _st_raw=$(cat "$PIDF" 2>/dev/null); _st_pid=${_st_raw%%:*}
+    case "$_st_pid" in ''|*[!0-9]*) _st_pid=NA;; esac
+    _st_state=stopped
+  fi
   _st_cnt=$(awk '
     /act=camera_guard_on/ || /act=flush_guard_on/ {cam++}
     /event=shield_activate/ {sh++}
@@ -1040,8 +1150,8 @@ restore_all_on_exit() {
   vm_wmark_restore                  2>/dev/null
   zram_wbl_restore                  2>/dev/null
   sync_vib_restore                  2>/dev/null
-  rm -rf "$PERFHAL_LOCK" 2>/dev/null
-  rm -f "$ROGUE_LST" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
+  rm -rf "$PERFHAL_LOCK" "$INCIDENT_LOCK" 2>/dev/null
+  rm -f "$ROGUE_LST" "$ROGUE_SNAP" "$ROGUE_TRACK" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
   return 0
 }
 

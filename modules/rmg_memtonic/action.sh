@@ -5,8 +5,10 @@
 MODDIR=${0%/*}
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_memtonic"
 
+_MT_VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
+_MT_VER="${_MT_VER:-v2.0.13}"
 echo "=========================================="
-echo "  RMG MemTonic 内存与异常守护 v2.0.11"
+echo "  RMG MemTonic 内存与异常守护 ${_MT_VER}"
 echo "=========================================="
 echo ""
 
@@ -16,8 +18,20 @@ for _pair in "memtonic:memtonic.pid:memtonic.sh" "fluency_shield:fluencyshield.p
   _rest=${_pair#*:}
   _pf=${_rest%%:*}
   _pat=${_rest#*:}
-  _p=$(cat "$MODDIR/run/$_pf" 2>/dev/null); _p=${_p%%:*}
+  _raw=$(cat "$MODDIR/run/$_pf" 2>/dev/null)
+  _p=${_raw%%:*}
+  _ok=0
   if [ -n "$_p" ] && [ -d "/proc/$_p" ] && grep -q "$_pat" "/proc/$_p/cmdline" 2>/dev/null; then
+    case "$_raw" in
+      *:*)
+        _st=${_raw#*:}
+        _cst=$(awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$_p/stat" 2>/dev/null)
+        [ -n "$_st" ] && [ "$_cst" = "$_st" ] && _ok=1
+        ;;
+      *) _ok=1 ;;
+    esac
+  fi
+  if [ "$_ok" -eq 1 ]; then
     echo "  * $_name: 运行中 (PID $_p)"
   else
     echo "  * $_name: 未运行"
