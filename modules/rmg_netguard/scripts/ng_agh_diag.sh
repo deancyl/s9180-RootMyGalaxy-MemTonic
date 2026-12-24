@@ -853,7 +853,7 @@ do_status() {
   [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
   if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.4.0" agh_prof agh_dis=0
+  local ver="v3.4.1" agh_prof agh_dis=0
   agh_prof=$(agh_profile_get)
   [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then
