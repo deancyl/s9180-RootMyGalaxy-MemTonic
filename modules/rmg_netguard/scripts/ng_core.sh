@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_core.sh — RMG NetGuard v3.4.1 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
+# ng_core.sh — RMG NetGuard v3.4.2 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
 
 log_ev() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >> "$LOG_FILE"

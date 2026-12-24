@@ -2,6 +2,20 @@
 
 ---
 
+## RMG NetGuard v3.4.2 (vc50) — 修复 Clash `fake-ip` 穿透 AGH 广告拦截与 AGH 重写域名架空（2026-12-24）
+
+### 白话速览（你实际会感受到的变化）
+- **开着 Clash 时，Chrome 和各类网站里的广告终于能正常被 AGH 拦住了**：修复了 `appinn` 等站挂载的 Google AdSense / DoubleClick 及 `tanx.com` / `mmstat.com` / `outbrain.com` / `criteo.com` 等广告绕过 AGH 被 Clash `fake-ip` 代理拉回的问题；广告秒返 `0.0.0.0`，正常外网仍保持 `fake-ip` 秒连无污染。
+- **AGH 自定义内网/认证重写域名不再被 Clash 架空**：动态提取 `AdGuardHome.yaml` 的 `rewrites`（如 `cmb-oa.wifi.com -> 2.2.2.1`），加入 `fake-ip-filter` 并在 `rules:` 顶部直连 `DIRECT`。
+- **尊重 AGH 白名单**：保留 AGH 自带及用户手动加白域名（含本次为「招呼」排查加白的 `log.cmbchina.com`），不硬编码 `REJECT` 误伤。
+
+### 技术细节与修复清单
+- `ng_clash.sh` 新增 `clash_has_geosite_ads()` 与 `agh_rewrite_domains()`：向 `fake-ip-filter` 动态注入 `geosite:category-ads-all`、18 个高频漏网纯广告/追踪联盟根域及 AGH `filtering.rewrites` 已启用域名；`rules:` 顶部前置 `# rmg_netguard_blk_start`/`end` 块注入 `IP-CIDR,0.0.0.0/32,REJECT,no-resolve`、`IP-CIDR6,::/128,REJECT,no-resolve` 与 `DOMAIN,<rw>,DIRECT`；`is_profile_patched()` 同步校验。
+- `ng_agh_diag.sh` 同步更新 `clash_patch` 体检说明；全模块统一升至 `v3.4.2 (vc50)`（9 个文件无漂移）。
+- **实机验证**：零重启热部署（`doctor`: `10 ok / 1 warn / 0 fail`，`agh_log_health=ok`、`fcm_health=ok`、`tombstones=64` 无新增），`172.19.0.2:53` 25/25 域名断言全过（17 广告域名全 `0.0.0.0`、`cmb-oa.wifi.com` 为 `2.2.2.1`、`log.cmbchina.com` 为 `210.22.252.53`、`google.com`/`youtube.com` 保持 `198.18.x.x`）。
+
+---
+
 ## RMG NetGuard v3.4.1 (vc49) — 模块化拆分 + `ps+tr` 精确防误杀 + `pid:starttime` 校验（2026-12-24）
 
 ### 白话速览（你实际会感受到的变化）

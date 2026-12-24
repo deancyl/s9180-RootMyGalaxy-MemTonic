@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_agh_diag.sh — RMG NetGuard v3.4.1 AGH YAML审计修复/白名单/11项体检与控制 (sourced by netguard.sh)
+# ng_agh_diag.sh — RMG NetGuard v3.4.2 AGH YAML审计修复/白名单/11项体检与控制 (sourced by netguard.sh)
 
 # 核心 4：AGH 上游配置体检与一键修复（纯 UDP 并行 + 档位联动：fast=1.2s / relaxed=2.0s + B站/FCM 白名单放行）
 agh_yaml_audit_upstream() {
@@ -635,7 +635,7 @@ $wl_res
 EOF
   _add_item "agh_whitelist" "AGH 关键白名单 (B站/FCM)" "${wl_st:-skip}" "${wl_dt:-$wl_res}"
 
-  # 6. Clash 串联补丁与防漂移（sniffer override-destination=false + geosite:cn + 无被墙DoH）
+  # 6. Clash 串联补丁与防漂移（sniffer override-destination=false + geosite:cn/category-ads-all + AGH重写入直连 + 0.0.0.0/32 no-resolve）
   if [ "$(integ_get)" != "on" ]; then
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "warn" "串联补丁未开启"
   elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
@@ -649,7 +649,7 @@ EOF
       _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "离线熔断态配置漂移，建议一键修复"
     fi
   elif is_profile_patched "$NS5591"; then
-    _add_item "clash_patch" "Clash 串联与防死锁补丁" "ok" "sniffer(无篡改)+geosite:cn+无被墙DoH 全部合规"
+    _add_item "clash_patch" "Clash 串联与防死锁补丁" "ok" "sniffer(无篡改)+geosite(cn/ads)+AGH重写直连+无被墙DoH 全部合规"
   else
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "订阅/override.json 存在漂移或旧版规则"
   fi
@@ -853,7 +853,7 @@ do_status() {
   [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
   if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.4.1" agh_prof agh_dis=0
+  local ver="v3.4.2" agh_prof agh_dis=0
   agh_prof=$(agh_profile_get)
   [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then

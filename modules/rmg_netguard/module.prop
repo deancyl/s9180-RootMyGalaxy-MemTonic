@@ -1,6 +1,6 @@
 id=rmg_netguard
 name=RMG NetGuard (Zero-Shell Kernel DNS Guard)
-version=v3.4.1
-versionCode=49
+version=v3.4.2
+versionCode=50
 author=Deancyl
-description=RMG NetGuard v3.4.1：0 常驻 Shell 进程，内置 WebUI 全栈 11 项体检与一键修复（新增 AGH 一键启停/重启、纯UDP 1.2s/2.0s 档位联动、域名快捷白名单、172.19/198.18 僵死连接清理与事件日志面板 + 修复 AGH 离线熔断误报）；通用于临时与完整 Root。
+description=RMG NetGuard v3.4.2：0 常驻 Shell 进程；修复 Clash fake-ip 穿透 AGH 广告拦截（补齐 geosite:category-ads-all 与高频漏网广告联盟根域）与 AGH rewrites 自定义内网域名被 fake-ip 架空问题，rules 顶部前置 0.0.0.0/32 与 ::/128 no-resolve 兜底；保留 WebUI 全栈 11 项体检与一键修复。
