@@ -2,6 +2,20 @@
 
 ---
 
+## RMG NetGuard v3.4.1 (vc49) — 模块化拆分 + `ps+tr` 精确防误杀 + `pid:starttime` 校验（2026-12-24）
+
+### 白话速览（你实际会感受到的变化）
+- **功能、按钮和网络规则零变化，但底层更干净、更稳、更不容易误伤**：将近 1,900 行单文件拆成 1 个轻量入口 + 4 个分工清晰的模块，后续排障和迭代更稳。
+- **彻底告别宽泛 `pkill -f` 误杀**：先做一次进程快照粗筛，再逐参数核对真实 `inotifyd` / `sh` 启动路径，实测哑进程 `100%` 存活且刷新监听器只需 **`0.39 秒`**。
+- **补齐 PID 启动时间防复用校验**：`inotify.pid` / `clash_inotify.pid` 现均写入 `pid:starttime`，杜绝重启后 PID 复用误判或误杀。
+
+### 技术细节与修复清单
+- **无损模块化拆分**：`scripts/netguard.sh`（1,888→87 行）+ `ng_core.sh` / `ng_net.sh` / `ng_clash.sh`（`patch_clash()` 幂等回归 `c1=1 ip1=0 c2=0`）/ `ng_agh_diag.sh`。
+- **防误杀与 Android 16 Toybox 兼容性根治**：`ng_core.sh` / `service.sh` / `uninstall.sh` / `action.sh` 全面弃用裸 `pkill -f` / `pgrep -f`，统一改用 `ps -A -o PID,ARGS` 单次粗筛 + `tr '\0' '\n'` 精确校验 `argv[0]/argv[1]`（规避 Toybox `awk 'BEGIN{RS="\0"}'` 截断），跳过 `$$`/`$PPID`。
+- **实机验证**：零重启热部署（`update=absent`），`refresh_clash_watch` `390 ms` 且假进程存活，`doctor` `10 ok / 1 warn / 0 fail`（`1810 ms`），`tombstones` 维持 `64`（0 新增）。
+
+---
+
 ## RMG NetGuard v3.4.0 (vc48) — WebUI 全能运维升级（AGH 直控 / 1.2s·2.0s 档位 / 快捷白名单 / 日志遥测）与离线熔断误报修复（2026-12-21）
 
 ### 白话速览（你实际会感受到的变化）

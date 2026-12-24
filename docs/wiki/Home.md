@@ -2,8 +2,8 @@
 
 本 Wiki 配套 **Samsung Galaxy S23 Ultra（`SM-S9180`）免熔断临时 Root 套件**，覆盖：
 - **RootMyGalaxy `v0.2.36-ksu332`**：内嵌 KernelSU `v3.3.2 (32767 / UAPI v7)` 临时 Root 激活端；
-- **RMG MemTonic `v2.0.11 (vc81)`**：双核心、零 `drop_caches` 的性能 / 温控 / UFS 闪存 / 息屏隐性耗电守护模块；
-- **RMG NetGuard `v3.3.2 (vc47)`**：零常驻 Shell 的 DNS / 路由防倒灌 / AGH + Clash 协同护栏模块。
+- **RMG MemTonic `v2.0.13 (vc83)`**：双核心、零 `drop_caches` 的性能 / 温控 / UFS 闪存 / 息屏隐性耗电守护模块；
+- **RMG NetGuard `v3.4.1 (vc49)`**：零常驻 Shell 的模块化 DNS / 路由防倒灌 / AGH + Clash 协同护栏模块。
 
 ## 快速导航
 
@@ -14,12 +14,12 @@
 | [版本记录](Version-History) | `MemTonic`、`NetGuard`、`RootMyGalaxy` 与 `GZK4` 调研完整时间线 |
 | [安全边界与工作原理](Architecture) | 双核心零 `drop_caches`、UFS 护航、NetGuard 路由架构、KDP 勘误与 CVE 状态表 |
 
-## 当前发布基线（2026-12-19）
+## 当前发布基线（2026-12-24）
 
-- **RMG MemTonic**：[`v2.0.11 (vc81)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.11)（`Latest`）— 息屏隐性耗电与“冻结真空”只读哨兵
-- **RMG NetGuard**：[`v3.3.2 (vc47)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.3.2)（`--latest=false`）— 自动脱离滞留 `fallback` + 兼容 AGH `20261218` + 修复 `ss -K` SIGSEGV
-- **RootMyGalaxy APK**：[`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) — 内嵌 `KernelSU v3.3.2 (32767 / UAPI v7)`（仅限 `S9180ZHS8FZG1` 及更早）
-- **最新调研进展**：[`2026-12-19` 硬重启卡死排查、Dirty Wrap 审计与 One UI 9.0 (`S9180ZHS8GZK4`) 脱离实机验证](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)
+- **RMG MemTonic**：[`v2.0.13 (vc83)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.13)（`Latest`）— 根治动态 `eval` 泄漏 + `pid:starttime` + `ps+tr` 精确防误杀 + 压实超时锁 `trap` + `incident` 限流
+- **RMG NetGuard**：[`v3.4.1 (vc49)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.4.1)（`--latest=false`）— 无损拆分 4 子库 + `pid:starttime` + `ps+tr` 精确防误杀 + 11 项体检
+- **RootMyGalaxy APK**：[`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) — 内嵌 `KernelSU v3.3.2 (32767 / UAPI v7)`（仅限 `S9180ZHS8FZG1` 及更早；设备端已于 `2026-12-24` 从 `ksu331` 无痛升级对齐）
+- **最新进度报告**：[`2026-12-24` 静态审计实机复核、三模块安全加固与 RootMyGalaxy APK 对齐](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-24-static-audit-hardening-and-apk-sync.md) ｜ [`2026-12-19` `GZK4` 调研报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)
 
 ## 一分钟状态自检
 

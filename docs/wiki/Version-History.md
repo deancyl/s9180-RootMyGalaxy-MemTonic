@@ -4,13 +4,16 @@
 
 | 日期 | 里程碑 | 关键结论 |
 |---|---|---|
+| **2026-12-24** | **静态审计实机复核、三模块加固与 APK 对齐** | 实测确认旧副本 `v1.9.1` 未运行，修复活跃三模块 `eval` 泄漏/`pid:starttime`/`pkill -f` 误杀/Toybox `awk RS="\0"` 兼容性/压实超时锁 `trap`/`incident` 限流/`QSpeed` 止损 `20%`；设备 `RootMyGalaxy` APK 从 `ksu331 (uapi:5)` 无痛升级至 `v0.2.36-ksu332 (uapi:7)`。详见 [2026-12-24 进度报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-24-static-audit-hardening-and-apk-sync.md) |
 | **2026-12-19** | **One UI 9.0 (`S9180ZHS8GZK4`) 三门禁审计 + 硬重启卡死排查** | ① 定位硬重启连卡两次根因为 `sync_vibration_with_notification=1` + `MediaProvider` `external.db` 写锁阻塞 `NMS` 锁（非 KSU 故障）；② 实证 `Dirty Wrap` (`CVE-2026-145930`) 因 `# CONFIG_TLS is not set` 不可用；③ 解包官方 `GZK4` `boot.img` 证实 `GhostLock` (`43499`) 已修、`DirtyFrag` (`43284`)/`TimerRoot` (`98260`)/`1Root` (`99491`) 未修；④ `DirtyFrag v1.19 + diabl0w/KernelSU samsung-v2.2 (Enforcing)` 通过脱离实机静态/符号/BTF/主机审计（尚未本机实刷）；⑤ 勘误 `FZG1` 与 `GZK4` 均启用 `CONFIG_UH/RKP/KDP/KDP_CRED/KDP_NS=y`。详见 [2026-12-19 调研报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md) |
 
 ## RMG MemTonic
 
 | 版本 | 日期 | 白话速览与核心技术变更 |
 |---|---|---|
-| **v2.0.11 (vc81)** `Latest` | 2026-12-17 | **息屏隐性耗电与“冻结真空”只读观测哨兵**（0 新增唤醒、亮屏 0-fork 跳过）：监测息屏持续 ≥10min 的非前台空转（≥15% 单核）与高频 GPS，低频定性三星 + NoActive `sys_exempt` 冻结真空，WebUI 新增状态行与双告警卡直出 `userAppSet` + `fcmAppSet` 治理指引 |
+| **v2.0.13 (vc83)** `Latest` | 2026-12-24 | 根治 `scan_extreme_rogue()` 动态 `eval` 泄漏（双 TSV 快照，消除两天半多占 ~11.8MB `VmData`）；全链路 `pid:starttime`；`ps -A + tr '\0' '\n'` 精确防误杀（`stop` `580ms`）；`compact_memory` 子 shell `timeout -k 3 15` + 锁 `trap`；`incident` 锁与 30s 冷却；复用 `rollback_enabling_count()` |
+| **v2.0.12 (vc82)** | 2026-12-21 | 剔除智能眼镜死变量改为通用白名单；新增通知同步震动防死锁 WebUI 开关；蓝牙与媒体库动态观测；息屏 FGS(≥25%) 只读观测与温控日志 10 分钟节流 |
+| **v2.0.11 (vc81)** | 2026-12-17 | **息屏隐性耗电与“冻结真空”只读观测哨兵**（0 新增唤醒、亮屏 0-fork 跳过）：监测息屏持续 ≥10min 的非前台空转（≥15% 单核）与高频 GPS，低频定性三星 + NoActive `sys_exempt` 冻结真空，WebUI 新增状态行与双告警卡直出 `userAppSet` + `fcmAppSet` 治理指引 |
 | **v2.0.10 (vc80)** | 2026-12-09 | **UFS 闪存护航方案 B1**：`zram_wbl_apply()` 稳态 0-fork 快路径 + 软重启 15s 内即刻重锁 + 挂入主循环零额外唤醒防跨日重填 |
 | **v2.0.9 (vc79)** | 2026-12-08 | **UFS 闪存护航上线**（保留 12GB 纯内存 zram，仅限流 RAM Plus 闪存回写 `writeback_limit=0`）+ 撤回 `wmark=60` 实验回归原厂 `37` + 修复 `thermal_top_culprit()` `top_pct` 溢出 |
 | **v2.0.8 (vc78)** | 2026-12-06 | 只读温控过热护航（`>=42°C` 或 `SIOP<100` 避让压实并定位 CPU 元凶）+ `wmark=60` 实验（已于 `v2.0.9` 撤回）+ Dropbox `signal 35` HAL 堆栈分流 |
@@ -30,6 +33,8 @@
 
 | 版本 | 日期 | 白话速览与核心技术变更 |
 |---|---|---|
+| **v3.4.1 (vc49)** | 2026-12-24 | 无损拆分 `netguard.sh`（1,888→87 行）为 4 个子库（`ng_core`/`ng_net`/`ng_clash`/`ng_agh_diag`）；补齐 `pid:starttime` 与 `ps -A + tr '\0' '\n'` 精确校验防误杀（`refresh_clash_watch` `390ms`，`doctor` `10 ok / 1 warn / 0 fail`） |
+| **v3.4.0 (vc48)** | 2026-12-21 | WebUI 新增 AGH 一键启停/重启、纯 UDP `1.2s`/`2.0s` 两档联动、域名快捷白名单、僵死连接清理与第 11 项日志遥测；修复 AGH 离线熔断误报 |
 | **v3.3.2 (vc47)** | 2026-12-19 | 根治软重启/AGH `20261218` 过期 `agh.pid` 导致永久滞留 `fallback`（4 级 `agh_pid()` 验活 + `ensure_agh_attached()` + `manual_detach` 隔离 + `history.log` 监听）；修复 Android 16 裸 `ss -K` 空指针 SIGSEGV（限定 `-t -4/-6`） |
 | **v3.3.1 (vc46)** | 2026-12-17 | 白名单护栏新增 `@@||mtalk.google.com^`；新增第 10 项只读体检探针 `fcm_health`（IPv6 `53` 边界 / `5228` 连接 / `GmsAlarmManager`） |
 | **v3.3.0 (vc45)** | 2026-12-16 | 上线 WebUI 9 项全栈坑点体检（`doctor`）与一键修复（`repair`），含 `clash_stale` 内存未重载告警与 `9>&-` 锁句柄防死锁 |

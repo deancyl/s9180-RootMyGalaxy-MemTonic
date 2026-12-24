@@ -9,6 +9,7 @@
 - **根治 `pkill -f` 子串误杀与 Toybox `awk` 兼容（`mt_lib.sh` / `memtonic.sh` / `service.sh` / `uninstall.sh`）**：新增 `cmdline_matches_script()` 与 `kill_verified_script()`，采用 `ps -A -o PID,ARGS` 单次粗筛 + `tr '\0' '\n'` 精确解析 `argv[0]/argv[1]` 并跳过 `$$`/`$PPID`，根治 Android Toybox `awk 'BEGIN{RS="\0"}'` 静默失效缺陷（实机 S23U 基准：耗时 `13,250ms → 120ms`，提速 110 倍，误杀率 `0%`）。
 - **`maintenance()` 超时与锁 `trap`（`memtonic.sh`）**：`compact_memory` 写入包裹于 `timeout -k 3 15 sh -c` 与独立子 shell `trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM`。
 - **`capture_incident()` 限流与 `rollback` 复用（`mt_lib.sh` / `memtonic.sh`）**：增加 `$RUN/incident.lock` 与 30s 冷却防并发风暴；新增 `rollback_enabling_count()` 统一复用 `rollback_dump_get()`，并在同轮内用 `_rb_checked_this_round` 去重。
+- **实机验证（`SM-S9180 / S9180ZHS8FZG1 / KSU v3.3.2`）**：零重启热部署生效（`update=absent`），`memtonic stop` `580 ms` 隔离清场，`memtonic.pid`/`fluencyshield.pid` `starttime` 匹配，哑进程防误杀全过，`VmData` 基线 `11,148 kB`（修复前 2d12h 为 `22,924 kB`），`tombstones` 零新增。
 
 ## [v2.0.12] - 2026-12-21 (versionCode=82, vc82)
 

@@ -26,8 +26,8 @@
 
 | 组件 | 最新版本 | 发布日期 | 白话速览 + 核心技术亮点 |
 |---|---|---|---|
-| **RMG MemTonic** | [`v2.0.11 (vc81)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.11) **`Latest`** | 2026-12-17 | **息屏隐性耗电哨兵 + 双核心零 `drop_caches` 极简架构**：新增息屏空转（≥15% 单核持续 ≥10min）与高频 GPS 只读监测，自动识别三星 + NoActive“系统外衣冻结真空（`sys_exempt`）”并在 WebUI 首屏直出治理指引；同时集成 UFS 闪存护航（RAM Plus `writeback_limit=0`，0-fork 快路径）、`cpuctl cpu.shares` 梯度收敛、`vendor.cnss_diag` 静音、三段式 PerfHAL 自愈与只读温控护航。 |
-| **RMG NetGuard** | [`v3.3.2 (vc47)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.3.2) | 2026-12-19 | **零常驻 Shell DNS/路由护栏（10 项体检 + 一键修复）**：`v3.3.2` 根治软重启/升级 AGH `20261218` 后因过期 `agh.pid` 永久滞留 `fallback` 绕过态（4 级 `agh_pid()` 验活 + `ensure_agh_attached()` 自动补挂 v4/v6 + `manual_detach` 隔离），并修复 Android 16 裸 `ss -K` 触发的空指针 SIGSEGV 崩溃（限定 `-t -4/-6`）；集成 `pref 24500 nop` 锚点、`17500 → 24500` 防倒灌、Clash `sniffer/geosite:cn` 与 `mtalk.google.com` / `interface.bilibili.com` 白名单护栏。 |
+| **RMG MemTonic** | [`v2.0.13 (vc83)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.13) **`Latest`** | 2026-12-24 | **动态 `eval` 泄漏根治 + `pid:starttime` + `ps+tr` 精确防误杀**：消除 `scan_extreme_rogue()` 两天半多占 ~11.8MB `VmData` 的泄漏（双 TSV 快照），`compact_memory` 加 15s 超时与锁 `trap`，`incident` 加锁与 30s 冷却，`stop` 降至 **`580 ms`**；继承 `v2.0.12` 通知同步震动防死锁开关与蓝牙/媒体库动态观测。 |
+| **RMG NetGuard** | [`v3.4.1 (vc49)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.4.1) | 2026-12-24 | **无损模块化拆分 + `ps+tr` 精确防误杀（11 项体检）**：`netguard.sh`（1,888→87 行）拆为 4 个分工子库，全链路 `pid:starttime` 与 `argv[0]/argv[1]` 精确核验消除 `pkill -f` 误杀（`refresh_clash_watch` `390 ms`、`doctor` `10 ok / 1 warn / 0 fail`）；继承 `v3.4.0` AGH 一键启停/白名单/1.2s·2.0s 两档纯 UDP。 |
 | **RootMyGalaxy APK** | [`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) | 2026-12-12 | 内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** 增强变体，支持原生模块热安装（`#3901`）、`init` mount namespace（`#4032`）与 `late-load` 稳定性强化（`#4048`）。仅适用于 `S9180ZHS8FZG1` 及更早补丁。 |
 
 完整历史记录见：
@@ -41,18 +41,22 @@
 
 ```text
 modules/
-├── rmg_memtonic/                ← v2.0.11 (vc81)：双核心守护（零 drop_caches）
+├── rmg_memtonic/                ← v2.0.13 (vc83)：双核心守护（零 drop_caches）
 │   ├── module.prop / customize.sh / hotinstall.sh / service.sh / action.sh / uninstall.sh
-│   ├── webroot/index.html       ← WebUI 看板（含息屏隐性耗电双告警卡）
+│   ├── webroot/index.html       ← WebUI 看板（含息屏耗电双告警卡、蓝牙/媒体库动态观测、通知同步震动开关）
 │   └── scripts/
-│       ├── mt_lib.sh            ← 0-fork 采集、zram_wbl 护航、温控/冻结真空判定
-│       ├── memtonic.sh          ← 主守护（息屏耗电哨兵、PerfHAL、cnss_diag、CFS 梯度）
+│       ├── mt_lib.sh            ← pid:starttime、ps+tr 精确清场、zram_wbl 护航、incident 锁限流
+│       ├── memtonic.sh          ← 主守护（双 TSV 极端熔断、timeout+trap 压实、PerfHAL/温控/CFS）
 │       └── fluency_shield.sh    ← 前台防线（相机大核绑定、截屏避让、息屏收尾）
-└── rmg_netguard/                ← v3.3.2 (vc47)：0 常驻 Shell + 事件驱动 inotifyd
+└── rmg_netguard/                ← v3.4.1 (vc49)：0 常驻 Shell + 模块化 4 子库 + 双 inotifyd
     ├── module.prop / customize.sh / hotinstall.sh / service.sh / action.sh / uninstall.sh
-    ├── webroot/index.html       ← WebUI 10 项全栈体检 + 一键修复面板
+    ├── webroot/index.html       ← WebUI 11 项全栈体检 + AGH 直控/白名单/一键修复
     └── scripts/
-        ├── netguard.sh          ← 核心规则/路由/补丁/doctor/repair 引擎（ASH_STANDALONE 隔离）
+        ├── netguard.sh          ← 薄入口与 CLI 路由（87 行）
+        ├── ng_core.sh           ← 日志/锁/模式、pid:starttime、ps+tr 精确校验与 AGH 多级探测
+        ├── ng_net.sh            ← UID 0 防倒灌路由（17500→24500 nop）、ss -K 僵死清理与 tun+ 旁路
+        ├── ng_clash.sh          ← Clash YAML/override 补丁、双 inotifyd 自愈与 sync_all/do_stop
+        ├── ng_agh_diag.sh       ← AGH YAML 审计修复、白名单 CRUD 与 11 项 doctor/repair/status
         ├── on_agh.sh            ← AGH 生命周期与 history.log 防抖联动
         └── on_clash.sh          ← Clash 配置/覆写变更防死锁补丁联动
 ```
@@ -63,8 +67,8 @@ modules/
 
 1. （仅限 `S9180ZHS8FZG1` 及更早）安装 [`rootmygalaxy-0.2.36-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) 与官方 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
 2. 打开 RootMyGalaxy 一键激活临时 Root，确认 KernelSU 管理器显示「工作中（越狱模式）」；
-3. 在管理器「模块」页按需刷入 `MemTonic-v2.0.11.zip` 与 `rmg-netguard-v3.3.2.zip`（**支持 `v3.3.2` 原生免重启热安装**）；
-4. 点开各模块卡片 `[< >]` 按钮查看 WebUI：MemTonic 检查健康分与息屏哨兵，NetGuard 执行 10 项全栈体检（目标 `10/10` 正常）。
+3. 在管理器「模块」页按需刷入 `MemTonic-v2.0.13.zip` 与 `rmg-netguard-v3.4.1.zip`（**支持 `v3.3.2` 原生免重启热安装**）；
+4. 点开各模块卡片 `[< >]` 按钮查看 WebUI：MemTonic 检查健康分与息屏哨兵，NetGuard 执行 11 项全栈体检（目标 `fail=0`）。
 
 > 详细排障与 One UI 9.0 升级前注意事项见 [Wiki · 安装与升级](docs/wiki/Installation.md) 与 [2026-12-19 调研报告](docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md)。
 
@@ -74,8 +78,8 @@ modules/
 
 | 产物 | 大小（字节） | SHA256 |
 |---|---:|---|
-| `MemTonic-v2.0.11.zip` | `132,136` | `d527482e565da1f3804d8f9f7893a608342d365214d9d159f15ffc5301cae7d3` |
-| `rmg-netguard-v3.3.2.zip` | `28,622` | `7e0fad76a51edd275e8ab0638bbc4e5a1385c1b472a896a05e598fe1c2551912` |
+| `MemTonic-v2.0.13.zip` | `140,084` | `23bdaac4dfb04055b2370bd9743b73a65a3951e0fc38e4723cd33553423fd1fe` |
+| `rmg-netguard-v3.4.1.zip` | `38,582` | `4f81507bd71d737aa8a2d59dfafb79003704c7c5577a51eb0276cfb86b31eb58` |
 | `rootmygalaxy-0.2.36-ksu332.apk` | `68,342,066` | `d8db856b178537c8763435cb1661f290b150da0dc0d0bc228240fedf16c8da4b` |
 | `ksud-dm3q-S9180ZHS8FZG1-332-kdp` | `5,420,920` | `f8d2c09d44cc2a609a04c3885cdbfcae63587f69470077f27cd5550dd42ccb0b` |
 | `android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-332.ko` | `507,272` | `6a14abfdec3f3e39bb2a1ac125721afefe5a52997adc47762a09905c2aca0253` |
