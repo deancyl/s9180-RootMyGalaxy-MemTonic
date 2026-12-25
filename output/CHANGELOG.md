@@ -2,6 +2,19 @@
 
 ---
 
+## RMG NetGuard v3.4.5 (vc53) — 升级 `nameserver-policy` 三层防误伤收口（`rule-set`/`geosite` 兜底未来新公共 DNS）（2026-12-25）
+
+### 白话速览（你实际会感受到的变化）
+- **堵上“未来冒出新公共 DNS 绕过 AGH”的盲区**：在 `v3.4.4` 保护机场私有 DNS 的基础上，凡是 `rule-set:` / `geosite:` 这类通用大规则集，**无论订阅未来配置的是哪家新公共 DoH/DoT，一律强制收口回 AGH**（`rcode://` 拦截规则保持不动）。
+- **机场私有 DNS 依然绝对安全**：代理节点域名继续动态提取并豁免；非规则集具体域名上的私有 DoH（`<account-id>.alidns.com`）与私有端口 DNS（`<ip>:8053`）照旧原样保留，在线/离线兜底都不误伤。
+
+### 技术细节与修复清单
+- `scripts/ng_clash.sh`（`patch_clash()` 与 `is_profile_patched()`）：对称新增 `is_ruleset_or_geosite_key(k)`，将 `should_rewrite_nsp(k, v)` 升级为三层判定：`rcode://` 保留 → `rule-set:`/`geosite:` 键无视上游一律收口至 `$ns` → 命中 `proxies:`/`proxy-providers:` 代理节点域名豁免 → 其余具体域名键仅收口已知国内外公共/被墙 DNS 精确集合。
+- 全模块 11 处版本声明与 `module.prop` 同步升至 `v3.4.5 (vc53)`（纯 LF）。
+- **实机验证（SM-S9180 / KernelSU v3.3.2）**：12/12 `.sh` 通过设备 `sh -n`；双真实订阅 + 合成未来未知公共 DNS（块式/多行/流式）三组矩阵在线/离线/幂等全过；零重启热部署 14/14 SHA256 一致、`sync_rules` 二跑 `events delta=0`、`tombstones=64`（`delta=0`），`127.0.0.1:7890` 与 `tun0` 双路均返回 **`HTTP/1.1 204 No Content`**。
+
+---
+
 ## RMG NetGuard v3.4.4 (vc52) — 修复 `nameserver-policy` 误伤机场私有 DNS 导致代理 502（2026-12-25）
 
 ### 白话速览（你实际会感受到的变化）

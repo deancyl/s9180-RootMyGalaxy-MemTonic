@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_clash.sh — RMG NetGuard v3.4.4 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
+# ng_clash.sh — RMG NetGuard v3.4.5 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
 
 active_profile() {
   UUID=$(grep -o 'active_profile">[a-f0-9-]*' "$META_PREFS" 2>/dev/null | head -n 1 | sed 's/.*">//')
@@ -238,8 +238,15 @@ patch_clash() {
       if (h ~ /(^|\.)(onedns\.net|openbld\.net)$/) return 1
       return 0
     }
+    function is_ruleset_or_geosite_key(k,    ku) {
+      ku = tolower(unquote(k))
+      return (ku ~ /^(rule-set|geosite):/)
+    }
     function should_rewrite_nsp(k, v) {
-      return (!is_rcode_val(v) && !is_proxy_host_key(k) && is_public_or_walled_dns(v))
+      if (is_rcode_val(v)) return 0
+      if (is_ruleset_or_geosite_key(k)) return 1
+      if (is_proxy_host_key(k)) return 0
+      return is_public_or_walled_dns(v)
     }
     function rewrite_inline_list(k, v,    inner, i, len, ch, q, tok, out, em_ns, n_out, tclean) {
       inner = trim(v)
@@ -809,8 +816,15 @@ is_profile_patched() {
       if (h ~ /(^|\.)(onedns\.net|openbld\.net)$/) return 1
       return 0
     }
+    function is_ruleset_or_geosite_key(k,    ku) {
+      ku = tolower(unquote(k))
+      return (ku ~ /^(rule-set|geosite):/)
+    }
     function should_rewrite_nsp(k, v) {
-      return (!is_rcode_val(v) && !is_proxy_host_key(k) && is_public_or_walled_dns(v))
+      if (is_rcode_val(v)) return 0
+      if (is_ruleset_or_geosite_key(k)) return 1
+      if (is_proxy_host_key(k)) return 0
+      return is_public_or_walled_dns(v)
     }
     function is_allowed_ns(v,    u) {
       u = unquote(strip_comment(v))

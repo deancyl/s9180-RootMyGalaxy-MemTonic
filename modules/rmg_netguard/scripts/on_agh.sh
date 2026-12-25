@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# inotifyd 回调参数: $1=事件 $2=目录 $3=文件名 (RMG NetGuard v3.4.4)
+# inotifyd 回调参数: $1=事件 $2=目录 $3=文件名 (RMG NetGuard v3.4.5)
 # 兼容新版 AGH tool.sh（settings.conf 无 PID_FILE 时不写 agh.pid）与 aghctl 双路径
 unset ASH_STANDALONE
 MODDIR="${0%/*}"

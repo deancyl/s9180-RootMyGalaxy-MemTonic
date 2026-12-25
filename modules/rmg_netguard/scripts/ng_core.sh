@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_core.sh — RMG NetGuard v3.4.4 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
+# ng_core.sh — RMG NetGuard v3.4.5 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
 
 _json_esc() {
   printf '%s' "$1" | tr -d '\r' | tr '\n\t' '  ' | awk '{

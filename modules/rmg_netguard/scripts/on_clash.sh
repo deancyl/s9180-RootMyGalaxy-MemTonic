@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# on_clash.sh — RMG NetGuard v3.4.4 Clash Meta inotifyd 回调: $1=事件 $2=目录 $3=文件名
+# on_clash.sh — RMG NetGuard v3.4.5 Clash Meta inotifyd 回调: $1=事件 $2=目录 $3=文件名
 unset ASH_STANDALONE
 MODDIR="${0%/*}"
 case "$MODDIR" in */scripts) MODDIR="${MODDIR%/scripts}" ;; *) MODDIR="/data/adb/modules/rmg_netguard" ;; esac
