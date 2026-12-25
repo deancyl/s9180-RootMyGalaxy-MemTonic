@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_agh_diag.sh — RMG NetGuard v3.4.3 AGH YAML审计修复/白名单/11项体检与控制 (sourced by netguard.sh)
+# ng_agh_diag.sh — RMG NetGuard v3.4.4 AGH YAML审计修复/白名单/11项体检与控制 (sourced by netguard.sh)
 
 # 核心 4：AGH 上游配置体检与一键修复（纯 UDP 并行 + 档位联动：fast=1.2s / relaxed=2.0s + B站/FCM 白名单放行）
 agh_yaml_audit_upstream() {
@@ -1030,7 +1030,7 @@ do_status() {
   [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
   if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.4.3" agh_prof agh_dis=0
+  local ver="v3.4.4" agh_prof agh_dis=0
   agh_prof=$(agh_profile_get)
   [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then

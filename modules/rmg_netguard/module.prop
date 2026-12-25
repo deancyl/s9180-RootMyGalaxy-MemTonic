@@ -1,6 +1,6 @@
 id=rmg_netguard
 name=RMG NetGuard (Zero-Shell Kernel DNS Guard)
-version=v3.4.3
-versionCode=51
+version=v3.4.4
+versionCode=52
 author=Deancyl
-description=RMG NetGuard v3.4.3：0 常驻 Shell 进程；全量修复 Clash nameserver-policy 绕过 AGH 与 clash_is_stale 误判、离线熔断漂移、AGH history.log 尾缘防抖、with_lock 锁回退防击穿、NUL 安全 cmdline 检测及异步解耦启动；保留 WebUI 全栈 11 项体检与一键修复。
+description=RMG NetGuard v3.4.4：0 常驻 Shell 进程；修复 nameserver-policy 精准收口（保护代理节点域名与机场私有 DoH/UDP DNS 不被误覆盖，仅收口已知公共与被墙 DNS）；保留 v3.4.3 全量防绕过、并发加固与 WebUI 11 项体检/一键修复。

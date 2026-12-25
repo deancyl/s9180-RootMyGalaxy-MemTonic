@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_net.sh — RMG NetGuard v3.4.3 策略路由/Socket清理/iptables旁路与挂载 (sourced by netguard.sh)
+# ng_net.sh — RMG NetGuard v3.4.4 策略路由/Socket清理/iptables旁路与挂载 (sourced by netguard.sh)
 
 # 核心 1A：AGH 上游防倒灌策略路由（自建私有锚点 pref 24500 nop，位于 24000 (tun0) 之后、所有物理网卡默认路由之前；
 # pref 17500 使用精确掩码 0x0/0x3ffff 仅匹配未绑定 netId 的 uid=0 套接字并跳转至 24500，绝不黑洞带 netId 的系统 5G/Wi-Fi DNS 探测；

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_clash.sh — RMG NetGuard v3.4.3 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
+# ng_clash.sh — RMG NetGuard v3.4.4 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
 
 active_profile() {
   UUID=$(grep -o 'active_profile">[a-f0-9-]*' "$META_PREFS" 2>/dev/null | head -n 1 | sed 's/.*">//')
@@ -62,18 +62,107 @@ agh_rewrite_domains() {
   ' "$AGH_YAML" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//'
 }
 
-# 核心 2：健壮 YAML 串联补丁（兼容单/双引号规则、内联/多行 fake-ip-filter 缩进自适应、nameserver-policy 全量收口、防漂移）
+# 安全提取 Clash proxies: 节点主机名与 proxy-providers: url 主机名（跳过纯 IP 与 servername:），用于 nameserver-policy 豁免
+clash_proxy_domains() {
+  [ -r "$CFG" ] || return 0
+  awk '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function unquote(s,    c1, c2, len) {
+      s = trim(s)
+      len = length(s)
+      if (len >= 2) {
+        c1 = substr(s, 1, 1)
+        c2 = substr(s, len, 1)
+        if ((c1 == sq && c2 == sq) || (c1 == "\"" && c2 == "\"")) {
+          s = substr(s, 2, len - 2)
+        }
+      }
+      return trim(s)
+    }
+    function is_ip(h) {
+      if (h ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 1
+      if (index(h, ":") > 0) return 1
+      return 0
+    }
+    function emit_host(h,    n, p, root) {
+      h = tolower(unquote(h))
+      sub(/^[a-z0-9+.-]+:\/\//, "", h)
+      sub(/[\/?#].*$/, "", h)
+      if (substr(h, 1, 1) == "[") return
+      sub(/:[0-9]+$/, "", h)
+      sub(/\.$/, "", h)
+      if (h == "" || is_ip(h) || h !~ /^[a-z0-9.-]+$/ || index(h, ".") == 0) return
+      if (!seen[h]) { seen[h] = 1; print h }
+      n = split(h, p, ".")
+      if (n >= 2) {
+        root = p[n - 1] "." p[n]
+        if (length(root) >= 4 && !seen[root]) { seen[root] = 1; print root }
+      }
+    }
+    function extract_server_val(line,    s, pos, q, val, i, len, ch) {
+      s = line
+      while (match(s, /(^|[[:space:],{])server:[[:space:]]*/)) {
+        pos = RSTART + RLENGTH
+        val = substr(s, pos)
+        if (substr(val, 1, 1) == sq || substr(val, 1, 1) == "\"") {
+          q = substr(val, 1, 1)
+          len = length(val)
+          for (i = 2; i <= len; i++) {
+            if (substr(val, i, 1) == q) {
+              emit_host(substr(val, 1, i))
+              break
+            }
+          }
+        } else {
+          sub(/[,}].*$/, "", val)
+          sub(/[[:space:]]+#.*$/, "", val)
+          emit_host(val)
+        }
+        s = substr(s, pos)
+      }
+    }
+    BEGIN { in_px = 0; in_pp = 0; sq = sprintf("%c", 39) }
+    /^proxies:[[:space:]]*(#.*)?$/ { in_px = 1; in_pp = 0; next }
+    /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; in_px = 0; next }
+    /^[A-Za-z0-9_-]+:/ { in_px = 0; in_pp = 0; next }
+    in_px {
+      if ($0 ~ /(^|[[:space:],{])server:[[:space:]]*/) extract_server_val($0)
+      next
+    }
+    in_pp {
+      if (match($0, /(^|[[:space:],{])url:[[:space:]]*/)) {
+        val = substr($0, RSTART + RLENGTH)
+        if (substr(val, 1, 1) == sq || substr(val, 1, 1) == "\"") {
+          q = substr(val, 1, 1)
+          val = substr(val, 2)
+          sub(q ".*$", "", val)
+        } else {
+          sub(/[,}].*$/, "", val)
+          sub(/[[:space:]]+#.*$/, "", val)
+        }
+        emit_host(val)
+      }
+    }
+  ' "$CFG" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
+# 核心 2：健壮 YAML 串联补丁（兼容单/双引号规则、内联/多行 fake-ip-filter 缩进自适应、nameserver-policy 精准收口并保护机场私有 DNS、防漂移）
 patch_clash() {
-  local target_ns="$1" has_ads=0 rw_list=""
+  local target_ns="$1" has_ads=0 rw_list="" proxy_doms=""
   PATCH_CHANGED=0
   active_profile || { echo "FAIL: no active Clash profile"; return 1; }
   clash_has_geosite_ads && has_ads=1
   rw_list=$(agh_rewrite_domains)
+  proxy_doms=$(clash_proxy_domains)
   local orig="$BKDIR/${UUID}.yaml.orig"
   if [ ! -f "$orig" ] || ( ! grep -q "rmg_netguard_v32" "$CFG" 2>/dev/null && ! grep -q "$NS5591" "$CFG" 2>/dev/null ); then
     cp -a "$CFG" "$orig" 2>/dev/null || return 1
   fi
-  awk -v ns="$target_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v sq="'" '
+  awk -v ns="$target_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v proxy_doms="$proxy_doms" -v sq="'" '
     function trim(s) {
       sub(/^[[:space:]]+/, "", s)
       sub(/[[:space:]]+$/, "", s)
@@ -112,7 +201,47 @@ patch_clash() {
       u = unquote(strip_comment(v))
       return (tolower(u) ~ /^rcode:\/\//)
     }
-    function rewrite_inline_list(v,    inner, i, len, ch, q, tok, out, em_ns, n_out, tclean) {
+    function extract_dns_host(v,    u, p_end) {
+      u = unquote(strip_comment(v))
+      sub(/#.*$/, "", u)
+      u = tolower(u)
+      sub(/^(https|http|tls|quic|h3|udp|tcp|sdns):\/\//, "", u)
+      sub(/\/.*$/, "", u)
+      if (substr(u, 1, 1) == "[") {
+        p_end = index(u, "]")
+        if (p_end > 1) return substr(u, 2, p_end - 2)
+        return u
+      }
+      sub(/:[0-9]+$/, "", u)
+      return trim(u)
+    }
+    function is_proxy_host_key(k,    ku, i, d, kl, dl) {
+      ku = tolower(unquote(k))
+      if (ku == "" || ku ~ /^rule-set:/ || ku ~ /^geosite:/) return 0
+      sub(/^(\*\.|\+\.|\.)/, "", ku)
+      kl = length(ku)
+      for (i = 1; i <= px_cnt; i++) {
+        d = px_arr[i]
+        dl = length(d)
+        if (ku == d) return 1
+        if (kl > dl && substr(ku, kl - dl) == "." d) return 1
+      }
+      return 0
+    }
+    function is_public_or_walled_dns(v,    u, h) {
+      if (is_rcode_val(v)) return 0
+      u = tolower(unquote(strip_comment(v)))
+      if (u == "system" || u ~ /^dhcp:\/\// || u == "127.0.0.1:5591" || u == tolower(ns)) return 1
+      h = extract_dns_host(v)
+      if (h == "") return 0
+      if (h in pub_dns_map) return 1
+      if (h ~ /(^|\.)(onedns\.net|openbld\.net)$/) return 1
+      return 0
+    }
+    function should_rewrite_nsp(k, v) {
+      return (!is_rcode_val(v) && !is_proxy_host_key(k) && is_public_or_walled_dns(v))
+    }
+    function rewrite_inline_list(k, v,    inner, i, len, ch, q, tok, out, em_ns, n_out, tclean) {
       inner = trim(v)
       if (substr(inner, 1, 1) == "[") inner = substr(inner, 2)
       if (substr(inner, length(inner), 1) == "]") inner = substr(inner, 1, length(inner) - 1)
@@ -129,7 +258,7 @@ patch_clash() {
         } else if (ch == ",") {
           tclean = trim(tok)
           if (tclean != "") {
-            if (is_rcode_val(tclean)) {
+            if (!should_rewrite_nsp(k, tclean)) {
               out = (n_out > 0 ? out ", " : "") tclean
               n_out++
             } else if (!em_ns) {
@@ -163,28 +292,30 @@ patch_clash() {
       }
       return 0
     }
-    function rewrite_nsp_kv_line(line,    cpos, kpart, vpart, vclean, ind_str) {
+    function rewrite_nsp_kv_line(line,    cpos, kraw, kpart, vpart, vclean) {
       cpos = find_kv_colon(line)
       if (cpos == 0) {
         return line
       }
+      kraw = substr(line, 1, cpos - 1)
       kpart = substr(line, 1, cpos)
       vpart = trim(substr(line, cpos + 1))
       if (vpart == "" || substr(vpart, 1, 1) == "#") {
+        nsp_cur_key = kraw
         nsp_em_ns = 0
         return line
       }
       if (substr(vpart, 1, 1) == "[") {
-        return kpart " " rewrite_inline_list(strip_comment(vpart))
+        return kpart " " rewrite_inline_list(kraw, strip_comment(vpart))
       }
       vclean = strip_comment(vpart)
-      if (is_rcode_val(vclean)) {
+      if (!should_rewrite_nsp(kraw, vclean)) {
         return line
       }
       return kpart " " sq ns sq
     }
-    # 解析并全量收口单行流式 nameserver-policy: { ... }
-    function rewrite_nsp_flow_line(line,    p_open, p_close, prefix, suffix, body, i, len, ch, q, brk, tok, out, n_out, cpos, k, v, vclean) {
+    # 解析并精准收口单行流式 nameserver-policy: { ... }（保护代理节点域与机场私有 DNS）
+    function rewrite_nsp_flow_line(line,    p_open, p_close, prefix, suffix, body, i, len, ch, q, brk, tok, out, n_out, cpos, kraw, k, v, vclean) {
       p_open = index(line, "{")
       if (p_open == 0) return line
       # 找最后一个 }
@@ -227,13 +358,14 @@ patch_clash() {
           if (tok != "") {
             cpos = find_kv_colon(tok)
             if (cpos > 0) {
+              kraw = substr(tok, 1, cpos - 1)
               k = substr(tok, 1, cpos)
               v = trim(substr(tok, cpos + 1))
               if (substr(v, 1, 1) == "[") {
-                tok = k " " rewrite_inline_list(v)
+                tok = k " " rewrite_inline_list(kraw, v)
               } else {
                 vclean = strip_comment(v)
-                if (!is_rcode_val(vclean)) {
+                if (should_rewrite_nsp(kraw, vclean)) {
                   tok = k " " sq ns sq
                 }
               }
@@ -299,9 +431,23 @@ patch_clash() {
       in_dns=0; seen_dns=0; in_sniffer=0; seen_sniffer=0; in_rules=0; dns_ind=""
       st_ns=0; em_ns=0; st_dns=0; em_dns=0; st_fb=0
       st_fip=0; seen_fip=0; fip_ind=""; fip_key_ind="    "
-      st_nsp=0; nsp_ind=0; nsp_em_ns=0
+      st_nsp=0; nsp_ind=0; nsp_em_ns=0; nsp_cur_key=""
       in_ng_blk=0; need_top_rules=0; f_g=0
-      fip_cnt=0; rw_cnt=0
+      fip_cnt=0; rw_cnt=0; px_cnt=0
+      # 已知国内外公共/被墙 DNS 精确集合（绝不含阿里私有子域 DoH 或机场私有 IP:port）
+      n_pd = split("doh.pub dns.pub sm2.doh.pub dot.pub dns.alidns.com httpdns.alidns.com doh.360.cn dot.360.cn dns.weixin.qq.com dns.jd.com 223.5.5.5 223.6.6.6 119.29.29.29 119.28.28.28 1.12.12.12 120.53.53.53 114.114.114.114 114.114.115.115 180.76.76.76 180.184.1.1 180.184.2.2 101.226.4.6 218.30.118.6 123.125.81.6 140.207.198.6 2400:3200::1 2400:3200:baba::1 2402:4e00:: dns.cloudflare.com cloudflare-dns.com mozilla.cloudflare-dns.com one.one.one.one dns.google dns.google.com dns.quad9.net dns9.quad9.net dns10.quad9.net dns11.quad9.net doh.dns.sb dot.sb doh.sb dns.sb dns.adguard.com dns.adguard-dns.com unfiltered.adguard-dns.com dns.nextdns.io dns.opendns.com doh.opendns.com public.dns.iij.jp dns.twnic.tw dns.hinet.net doh.cleanbrowsing.org dns.controld.com doh.mullvad.net dns.mullvad.net 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 208.67.222.222 208.67.220.220 101.101.101.101 2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844", tmp_pd, " ")
+      for (i = 1; i <= n_pd; i++) {
+        if (tmp_pd[i] != "") pub_dns_map[tmp_pd[i]] = 1
+      }
+      if (proxy_doms != "") {
+        n_px = split(proxy_doms, tmp_px, /[[:space:]]+/)
+        for (i = 1; i <= n_px; i++) {
+          if (tmp_px[i] != "") {
+            px_cnt++
+            px_arr[px_cnt] = tolower(tmp_px[i])
+          }
+        }
+      }
       # 单点维护 fake-ip-filter：geosite:private + geosite:cn + geosite:category-ads-all（若可用）交回 AGH 解析
       add_fip_rule("geosite:private", "geosite:private")
       add_fip_rule("geosite:cn", "geosite:cn")
@@ -384,11 +530,11 @@ patch_clash() {
         match($0,/^[[:space:]]*/)
         ind = RLENGTH
         if (ind <= nsp_ind) {
-          st_nsp=0; nsp_em_ns=0
+          st_nsp=0; nsp_em_ns=0; nsp_cur_key=""
         } else if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
           val = $0
           sub(/^[[:space:]]*-[[:space:]]*/, "", val)
-          if (is_rcode_val(val)) {
+          if (!should_rewrite_nsp(nsp_cur_key, val)) {
             print
           } else if (!nsp_em_ns) {
             print substr($0, 1, ind) "- " ns
@@ -431,7 +577,7 @@ patch_clash() {
       print rewrite_nsp_flow_line($0); next
     }
     in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*(#.*)?$/ {
-      match($0,/^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; nsp_em_ns=0; print; next
+      match($0,/^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; nsp_em_ns=0; nsp_cur_key=""; print; next
     }
     in_dns && /^[[:space:]]*fake-ip-filter:[[:space:]]*\[/ {
       seen_fip=1
@@ -573,10 +719,11 @@ patch_clash() {
 }
 
 is_profile_patched() {
-  local exp_ns="${1:-$NS5591}" has_ads=0 rw_list=""
+  local exp_ns="${1:-$NS5591}" has_ads=0 rw_list="" proxy_doms=""
   active_profile || return 1
   clash_has_geosite_ads && has_ads=1
   rw_list=$(agh_rewrite_domains)
+  proxy_doms=$(clash_proxy_domains)
 
   if [ -f "$META_OVERRIDE" ]; then
     grep -qF "\"nameserver\":[\"${exp_ns}\"" "$META_OVERRIDE" 2>/dev/null || return 1
@@ -586,7 +733,7 @@ is_profile_patched() {
     grep -qE "dot\.sb|doh\.sb|dns\.quad9\.net|one\.one\.one\.one|1\.0\.0\.1|1\.1\.1\.1|dns\.google|8\.8\.8\.8|8\.8\.4\.4|doh\.pub|dns\.alidns\.com|alidns\.com|public\.dns\.iij\.jp|doh\.dns\.sb|onedns\.net|openbld\.net" "$META_OVERRIDE" 2>/dev/null && return 1
   fi
 
-  awk -v exp_ns="$exp_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v sq="'" '
+  awk -v exp_ns="$exp_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v proxy_doms="$proxy_doms" -v sq="'" '
     function trim(s) {
       sub(/^[[:space:]]+/, "", s)
       sub(/[[:space:]]+$/, "", s)
@@ -621,6 +768,50 @@ is_profile_patched() {
       }
       return s
     }
+    function is_rcode_val(v,    u) {
+      u = unquote(strip_comment(v))
+      return (tolower(u) ~ /^rcode:\/\//)
+    }
+    function extract_dns_host(v,    u, p_end) {
+      u = unquote(strip_comment(v))
+      sub(/#.*$/, "", u)
+      u = tolower(u)
+      sub(/^(https|http|tls|quic|h3|udp|tcp|sdns):\/\//, "", u)
+      sub(/\/.*$/, "", u)
+      if (substr(u, 1, 1) == "[") {
+        p_end = index(u, "]")
+        if (p_end > 1) return substr(u, 2, p_end - 2)
+        return u
+      }
+      sub(/:[0-9]+$/, "", u)
+      return trim(u)
+    }
+    function is_proxy_host_key(k,    ku, i, d, kl, dl) {
+      ku = tolower(unquote(k))
+      if (ku == "" || ku ~ /^rule-set:/ || ku ~ /^geosite:/) return 0
+      sub(/^(\*\.|\+\.|\.)/, "", ku)
+      kl = length(ku)
+      for (i = 1; i <= px_cnt; i++) {
+        d = px_arr[i]
+        dl = length(d)
+        if (ku == d) return 1
+        if (kl > dl && substr(ku, kl - dl) == "." d) return 1
+      }
+      return 0
+    }
+    function is_public_or_walled_dns(v,    u, h) {
+      if (is_rcode_val(v)) return 0
+      u = tolower(unquote(strip_comment(v)))
+      if (u == "system" || u ~ /^dhcp:\/\// || u == "127.0.0.1:5591" || u == tolower(exp_ns)) return 1
+      h = extract_dns_host(v)
+      if (h == "") return 0
+      if (h in pub_dns_map) return 1
+      if (h ~ /(^|\.)(onedns\.net|openbld\.net)$/) return 1
+      return 0
+    }
+    function should_rewrite_nsp(k, v) {
+      return (!is_rcode_val(v) && !is_proxy_host_key(k) && is_public_or_walled_dns(v))
+    }
     function is_allowed_ns(v,    u) {
       u = unquote(strip_comment(v))
       return (u == exp_ns || tolower(u) ~ /^rcode:\/\//)
@@ -649,6 +840,30 @@ is_profile_patched() {
       }
       return 1
     }
+    function check_inline_list_nsp(k, v,    inner, i, len, ch, q, tok, tclean) {
+      inner = trim(strip_comment(v))
+      if (substr(inner, 1, 1) == "[") inner = substr(inner, 2)
+      if (substr(inner, length(inner), 1) == "]") inner = substr(inner, 1, length(inner) - 1)
+      len = length(inner)
+      q = ""; tok = ""
+      for (i = 1; i <= len + 1; i++) {
+        ch = (i <= len ? substr(inner, i, 1) : ",")
+        if (q != "") {
+          tok = tok ch
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+          tok = tok ch
+        } else if (ch == ",") {
+          tclean = trim(tok)
+          if (tclean != "" && should_rewrite_nsp(k, tclean) && unquote(strip_comment(tclean)) != exp_ns) return 0
+          tok = ""
+        } else {
+          tok = tok ch
+        }
+      }
+      return 1
+    }
     function find_kv_colon(s,    i, len, ch, q, nxt) {
       q = ""
       len = length(s)
@@ -665,7 +880,7 @@ is_profile_patched() {
       }
       return 0
     }
-    function check_nsp_flow(line,    p_open, p_close, body, i, len, ch, q, brk, tok, cpos, v) {
+    function check_nsp_flow(line,    p_open, p_close, body, i, len, ch, q, brk, tok, cpos, kraw, v) {
       p_open = index(line, "{")
       if (p_open == 0) return 1
       p_close = p_open; len = length(line); q = ""
@@ -690,10 +905,11 @@ is_profile_patched() {
           if (tok != "") {
             cpos = find_kv_colon(tok)
             if (cpos > 0) {
+              kraw = substr(tok, 1, cpos - 1)
               v = trim(substr(tok, cpos + 1))
               if (substr(v, 1, 1) == "[") {
-                if (!check_inline_list_ns(v)) return 0
-              } else if (!is_allowed_ns(v)) {
+                if (!check_inline_list_nsp(kraw, v)) return 0
+              } else if (should_rewrite_nsp(kraw, v) && unquote(strip_comment(v)) != exp_ns) {
                 return 0
               }
             }
@@ -724,10 +940,24 @@ is_profile_patched() {
       st_ns=0; seen_ns=0; ns_ok=0; bad_ns=0
       st_fb=0; bad_fb=0
       st_fip=0; fip_cnt=0
-      st_nsp=0; nsp_ind=0; bad_nsp=0
+      st_nsp=0; nsp_ind=0; bad_nsp=0; nsp_cur_key=""
       bad_sniff=0
       has_marker=0; has_blk_end=0; has_rej4=0; has_rej6=0
-      rw_cnt=0
+      rw_cnt=0; px_cnt=0
+
+      n_pd = split("doh.pub dns.pub sm2.doh.pub dot.pub dns.alidns.com httpdns.alidns.com doh.360.cn dot.360.cn dns.weixin.qq.com dns.jd.com 223.5.5.5 223.6.6.6 119.29.29.29 119.28.28.28 1.12.12.12 120.53.53.53 114.114.114.114 114.114.115.115 180.76.76.76 180.184.1.1 180.184.2.2 101.226.4.6 218.30.118.6 123.125.81.6 140.207.198.6 2400:3200::1 2400:3200:baba::1 2402:4e00:: dns.cloudflare.com cloudflare-dns.com mozilla.cloudflare-dns.com one.one.one.one dns.google dns.google.com dns.quad9.net dns9.quad9.net dns10.quad9.net dns11.quad9.net doh.dns.sb dot.sb doh.sb dns.sb dns.adguard.com dns.adguard-dns.com unfiltered.adguard-dns.com dns.nextdns.io dns.opendns.com doh.opendns.com public.dns.iij.jp dns.twnic.tw dns.hinet.net doh.cleanbrowsing.org dns.controld.com doh.mullvad.net dns.mullvad.net 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 208.67.222.222 208.67.220.220 101.101.101.101 2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844", tmp_pd, " ")
+      for (i = 1; i <= n_pd; i++) {
+        if (tmp_pd[i] != "") pub_dns_map[tmp_pd[i]] = 1
+      }
+      if (proxy_doms != "") {
+        n_px = split(proxy_doms, tmp_px, /[[:space:]]+/)
+        for (i = 1; i <= n_px; i++) {
+          if (tmp_px[i] != "") {
+            px_cnt++
+            px_arr[px_cnt] = tolower(tmp_px[i])
+          }
+        }
+      }
 
       add_req_fip("geosite:private")
       add_req_fip("geosite:cn")
@@ -799,21 +1029,22 @@ is_profile_patched() {
         match($0, /^[[:space:]]*/)
         ind = RLENGTH
         if (ind <= nsp_ind) {
-          st_nsp = 0
+          st_nsp = 0; nsp_cur_key = ""
         } else if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
           v = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", v)
-          if (!is_allowed_ns(v)) bad_nsp = 1
+          if (should_rewrite_nsp(nsp_cur_key, v) && unquote(strip_comment(v)) != exp_ns) bad_nsp = 1
           next
         } else {
           cpos = find_kv_colon($0)
           if (cpos > 0) {
+            kraw = substr($0, 1, cpos - 1)
             v = trim(substr($0, cpos + 1))
-            if (v != "" && substr(v, 1, 1) != "#") {
-              if (substr(v, 1, 1) == "[") {
-                if (!check_inline_list_ns(v)) bad_nsp = 1
-              } else if (!is_allowed_ns(v)) {
-                bad_nsp = 1
-              }
+            if (v == "" || substr(v, 1, 1) == "#") {
+              nsp_cur_key = kraw
+            } else if (substr(v, 1, 1) == "[") {
+              if (!check_inline_list_nsp(kraw, v)) bad_nsp = 1
+            } else if (should_rewrite_nsp(kraw, v) && unquote(strip_comment(v)) != exp_ns) {
+              bad_nsp = 1
             }
           }
           next
@@ -830,7 +1061,7 @@ is_profile_patched() {
       next
     }
     in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*(#.*)?$/ {
-      match($0, /^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; next
+      match($0, /^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; nsp_cur_key=""; next
     }
     in_dns && /^[[:space:]]*nameserver:[[:space:]]*\[/ {
       seen_ns=1

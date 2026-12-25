@@ -2,6 +2,20 @@
 
 ---
 
+## RMG NetGuard v3.4.4 (vc52) — 修复 `nameserver-policy` 误伤机场私有 DNS 导致代理 502（2026-12-25）
+
+### 白话速览（你实际会感受到的变化）
+- **修复部分机场订阅切完/重载后“国内能开、外网 502 断连”的问题**：部分机场的节点域名在公网 DNS（如 `223.5.5.5`）返回 `NXDOMAIN`，必须走订阅自带的专属私有 DoH（`<account-id>.alidns.com`）或非标准端口私有 UDP DNS（`<ip>:8053`）。`v3.4.3` 一刀切收口会误覆盖这两类私有 DNS 导致节点解析失败；`v3.4.4` 现已精准保护代理节点域名与机场私有 DNS，同时依然把公共/被墙 DNS 严防死守收口回 AGH。
+- **离线熔断与在线恢复同样零误伤**：AGH 停止切到 `223.5.5.5` 兜底时，代理节点专用私有 DNS 仍原样保留，恢复 AGH 后幂等同步不反复误改。
+
+### 技术细节与修复清单
+- `scripts/ng_clash.sh` 新增 `clash_proxy_domains()`：仅扫描 `proxies:`（严格边界匹配 `(^|[[:space:],{])server:[[:space:]]*`，避开 `servername:`）与 `proxy-providers:` `url:` 提取代理节点主机名与根域（跳过纯 IP）。
+- 在 `patch_clash()` 与 `is_profile_patched()` 的流式 `{...}`、块级单行/内联列表及多行 `- val` 3 种路径中统一接入 `extract_dns_host()`、`is_proxy_host_key()`、`is_public_or_walled_dns()` 与 `should_rewrite_nsp(k, v)`（兼容 `bwk awk 20240728`，无 `{m,n}` 量词）：仅对 `system`/`dhcp://`/`127.0.0.1:5591`/目标 `$ns` 及已知国内外公共与被墙 DNS 精确集合收口，`rcode://`、代理节点域与机场私有 DNS 原样保留。
+- 全模块 11 处版本声明与 `module.prop` 同步升至 `v3.4.4 (vc52)`，保持纯 LF。
+- **实机验证（SM-S9180 / KernelSU v3.3.2）**：12/12 `.sh` 通过设备 `sh -n`；双真实订阅样本矩阵（私有 DoH/私有 UDP DNS 与 `rule-set:cn` 公共 DoH）在线/离线回退与二次幂等（`PATCH_CHANGED=0`）全过；零重启热部署 14/14 SHA256 一致、`tombstones=64`（`delta=0`），`127.0.0.1:7890` 与 `tun0` 双路均恢复 **`HTTP/1.1 204 No Content`**。
+
+---
+
 ## RMG NetGuard v3.4.3 (vc51) — 堵住 Clash `nameserver-policy` 绕过、阿里双主零超时、30m 体检去噪与并发/启动全栈加固（2026-12-25）
 
 ### 白话速览（你实际会感受到的变化）
