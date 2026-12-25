@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.4.2 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration, AGH Control & 11-Item Doctor/Repair
+# RMG NetGuard v3.4.3 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration, AGH Control & 11-Item Doctor/Repair
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -15,7 +15,12 @@ IP_BIN="/system/bin/ip"
 [ -x "$IP_BIN" ] || IP_BIN="ip"
 
 MODDIR="${0%/*}"
-case "$MODDIR" in */scripts) MODDIR="${MODDIR%/scripts}" ;; *) MODDIR="/data/adb/modules/rmg_netguard" ;; esac
+[ "$MODDIR" = "$0" ] && MODDIR="."
+MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd)
+case "$MODDIR" in
+  */scripts) MODDIR="${MODDIR%/scripts}" ;;
+  "") MODDIR="/data/adb/modules/rmg_netguard" ;;
+esac
 
 RUN="$MODDIR/run"
 BKDIR="$RUN/backups"
@@ -60,6 +65,19 @@ for _ng_lib in ng_core.sh ng_net.sh ng_clash.sh ng_agh_diag.sh; do
 done
 unset _ng_lib
 
+do_mode_auto() {
+  rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
+  echo auto > "$MODE_FILE"
+  sync_all
+  echo "OK: mode=auto"
+}
+
+do_mode_obs() {
+  echo observe > "$MODE_FILE"
+  clear_agh_direct_route
+  echo "OK: mode=observe"
+}
+
 case "$1" in
   sync_rules|on_agh_change|on_clash_change) with_lock sync_all ;;
   refresh_clash_watch) with_lock refresh_clash_watch ;;
@@ -69,8 +87,8 @@ case "$1" in
   stop)       with_lock do_stop ;;
   detach)     with_lock do_detach_manual ;;
   attach)     with_lock do_attach ;;
-  mode_auto)  rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null; echo auto > "$MODE_FILE"; with_lock sync_all; echo "OK: mode=auto" ;;
-  mode_obs)   echo observe > "$MODE_FILE"; with_lock clear_agh_direct_route; echo "OK: mode=observe" ;;
+  mode_auto)  with_lock do_mode_auto ;;
+  mode_obs)   with_lock do_mode_obs ;;
   integ_on)   with_lock do_integ_on ;;
   integ_off)  with_lock do_integ_off ;;
   agh_start)  with_lock do_agh_ctrl start ;;

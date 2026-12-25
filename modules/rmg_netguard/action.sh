@@ -12,12 +12,14 @@ case ":$PATH:" in
 esac
 
 MODDIR="${0%/*}"
-[ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_netguard"
+[ "$MODDIR" = "$0" ] && MODDIR="."
+MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd)
+[ -n "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_netguard"
 RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
-_VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v3.4.2}"
+_VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d '\r')
+_VER="${_VER:-v3.4.3}"
 
 echo "=========================================="
 echo "  RMG NetGuard ${_VER} 实时体检与自愈"
@@ -39,7 +41,7 @@ is_pid_alive() {
   p="${raw%%:*}"
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$p/cmdline" ] || return 1
-  grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null || return 1
+  tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fq -- "$pat" || return 1
   case "$raw" in
     *:*)
       rec="${raw#*:}"

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_clash.sh — RMG NetGuard v3.4.2 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
+# ng_clash.sh — RMG NetGuard v3.4.3 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
 
 active_profile() {
   UUID=$(grep -o 'active_profile">[a-f0-9-]*' "$META_PREFS" 2>/dev/null | head -n 1 | sed 's/.*">//')
@@ -22,6 +22,10 @@ clash_has_geosite_ads() {
 agh_rewrite_domains() {
   [ -r "$AGH_YAML" ] || return 0
   awk '
+    function lead_sp(s) {
+      match(s, /^[[:space:]]*/)
+      return RLENGTH
+    }
     function emit(d) {
       if (d == "" || en == "false") return
       if (length(d) < 3 || length(d) > 128) return
@@ -29,11 +33,23 @@ agh_rewrite_domains() {
       if (d ~ /^\./ || d ~ /\.$/ || d ~ /\.\./) return
       if (!seen[d]) { seen[d]=1; print d }
     }
-    /^filtering:[[:space:]]*(#.*)?$/ { in_f=1; next }
-    /^[A-Za-z0-9_-]+:/ { emit(dom); dom=""; in_f=0; in_rw=0 }
-    in_f && /^[[:space:]]+rewrites:[[:space:]]*(#.*)?$/ { in_rw=1; next }
-    in_rw && /^[[:space:]]{0,2}[A-Za-z0-9_-]+:/ { emit(dom); dom=""; in_rw=0 }
+    BEGIN { in_f=0; in_rw=0; f_ind=-1; rw_ind=-1; dom=""; en="true" }
+    /^filtering:[[:space:]]*(#.*)?$/ { in_f=1; in_rw=0; f_ind=0; next }
+    /^[A-Za-z0-9_-]+:/ {
+      emit(dom); dom=""; en="true"; in_f=0; in_rw=0; f_ind=-1; rw_ind=-1
+      next
+    }
+    in_f && /^[[:space:]]*(#.*)?$/ { next }
+    in_f && /^[[:space:]]+rewrites:[[:space:]]*(#.*)?$/ {
+      rw_ind=lead_sp($0); in_rw=1; next
+    }
     in_rw {
+      ind=lead_sp($0)
+      if (ind <= rw_ind && $0 ~ /^[[:space:]]+[A-Za-z0-9_-]+:/) {
+        emit(dom); dom=""; en="true"; in_rw=0; rw_ind=-1
+        if (ind <= f_ind) { in_f=0; f_ind=-1 }
+        next
+      }
       if ($0 ~ /^[[:space:]]+-[[:space:]]+domain:/) {
         emit(dom)
         dom=$0; sub(/^.*domain:[[:space:]]*/, "", dom); sub(/[[:space:]]*#.*/, "", dom); gsub(/["'\''[:space:]]/, "", dom)
@@ -46,7 +62,7 @@ agh_rewrite_domains() {
   ' "$AGH_YAML" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//'
 }
 
-# 核心 2：健壮 YAML 串联补丁（兼容单/双引号规则、内联/多行 fake-ip-filter 缩进自适应、清理被墙外网 DoH 策略、防漂移）
+# 核心 2：健壮 YAML 串联补丁（兼容单/双引号规则、内联/多行 fake-ip-filter 缩进自适应、nameserver-policy 全量收口、防漂移）
 patch_clash() {
   local target_ns="$1" has_ads=0 rw_list=""
   PATCH_CHANGED=0
@@ -58,32 +74,184 @@ patch_clash() {
     cp -a "$CFG" "$orig" 2>/dev/null || return 1
   fi
   awk -v ns="$target_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v sq="'" '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function unquote(s,    c1, c2, len) {
+      s = trim(s)
+      len = length(s)
+      if (len >= 2) {
+        c1 = substr(s, 1, 1)
+        c2 = substr(s, len, 1)
+        if ((c1 == sq && c2 == sq) || (c1 == "\"" && c2 == "\"")) {
+          s = substr(s, 2, len - 2)
+        }
+      }
+      return trim(s)
+    }
+    function strip_comment(s,    i, len, ch, q) {
+      q = ""
+      len = length(s)
+      for (i = 1; i <= len; i++) {
+        ch = substr(s, i, 1)
+        if (q != "") {
+          if (ch == q) q = ""
+        } else {
+          if (ch == sq || ch == "\"") {
+            q = ch
+          } else if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) {
+            return substr(s, 1, i - 1)
+          }
+        }
+      }
+      return s
+    }
+    function is_rcode_val(v,    u) {
+      u = unquote(strip_comment(v))
+      return (tolower(u) ~ /^rcode:\/\//)
+    }
+    function rewrite_inline_list(v,    inner, i, len, ch, q, tok, out, em_ns, n_out, tclean) {
+      inner = trim(v)
+      if (substr(inner, 1, 1) == "[") inner = substr(inner, 2)
+      if (substr(inner, length(inner), 1) == "]") inner = substr(inner, 1, length(inner) - 1)
+      len = length(inner)
+      q = ""; tok = ""; out = ""; em_ns = 0; n_out = 0
+      for (i = 1; i <= len + 1; i++) {
+        ch = (i <= len ? substr(inner, i, 1) : ",")
+        if (q != "") {
+          tok = tok ch
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+          tok = tok ch
+        } else if (ch == ",") {
+          tclean = trim(tok)
+          if (tclean != "") {
+            if (is_rcode_val(tclean)) {
+              out = (n_out > 0 ? out ", " : "") tclean
+              n_out++
+            } else if (!em_ns) {
+              out = (n_out > 0 ? out ", " : "") sq ns sq
+              n_out++
+              em_ns = 1
+            }
+          }
+          tok = ""
+        } else {
+          tok = tok ch
+        }
+      }
+      if (n_out == 0) return "[" sq ns sq "]"
+      return "[" out "]"
+    }
+    # 拆分 nameserver-policy 的 key 与 value（兼容引号键、rule-set:a,b:、geosite:cn:、行内值带冒号/端口/URL）
+    function find_kv_colon(s,    i, len, ch, q, nxt) {
+      q = ""
+      len = length(s)
+      for (i = 1; i <= len; i++) {
+        ch = substr(s, i, 1)
+        if (q != "") {
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+        } else if (ch == ":") {
+          nxt = (i < len ? substr(s, i + 1, 1) : "")
+          if (nxt == "" || nxt ~ /[[:space:]]/) return i
+        }
+      }
+      return 0
+    }
+    function rewrite_nsp_kv_line(line,    cpos, kpart, vpart, vclean, ind_str) {
+      cpos = find_kv_colon(line)
+      if (cpos == 0) {
+        return line
+      }
+      kpart = substr(line, 1, cpos)
+      vpart = trim(substr(line, cpos + 1))
+      if (vpart == "" || substr(vpart, 1, 1) == "#") {
+        nsp_em_ns = 0
+        return line
+      }
+      if (substr(vpart, 1, 1) == "[") {
+        return kpart " " rewrite_inline_list(strip_comment(vpart))
+      }
+      vclean = strip_comment(vpart)
+      if (is_rcode_val(vclean)) {
+        return line
+      }
+      return kpart " " sq ns sq
+    }
+    # 解析并全量收口单行流式 nameserver-policy: { ... }
+    function rewrite_nsp_flow_line(line,    p_open, p_close, prefix, suffix, body, i, len, ch, q, brk, tok, out, n_out, cpos, k, v, vclean) {
+      p_open = index(line, "{")
+      if (p_open == 0) return line
+      # 找最后一个 }
+      p_close = p_open
+      len = length(line)
+      q = ""
+      for (i = p_open + 1; i <= len; i++) {
+        ch = substr(line, i, 1)
+        if (q != "") {
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+        } else if (ch == "}") {
+          p_close = i
+        }
+      }
+      if (p_close <= p_open) return line
+      prefix = substr(line, 1, p_open)
+      body = substr(line, p_open + 1, p_close - p_open - 1)
+      suffix = substr(line, p_close)
+      if (trim(body) == "") return line
+      len = length(body)
+      q = ""; brk = 0; tok = ""; out = ""; n_out = 0
+      for (i = 1; i <= len + 1; i++) {
+        ch = (i <= len ? substr(body, i, 1) : ",")
+        if (q != "") {
+          tok = tok ch
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+          tok = tok ch
+        } else if (ch == "[") {
+          brk++
+          tok = tok ch
+        } else if (ch == "]") {
+          if (brk > 0) brk--
+          tok = tok ch
+        } else if (ch == "," && brk == 0) {
+          tok = trim(tok)
+          if (tok != "") {
+            cpos = find_kv_colon(tok)
+            if (cpos > 0) {
+              k = substr(tok, 1, cpos)
+              v = trim(substr(tok, cpos + 1))
+              if (substr(v, 1, 1) == "[") {
+                tok = k " " rewrite_inline_list(v)
+              } else {
+                vclean = strip_comment(v)
+                if (!is_rcode_val(vclean)) {
+                  tok = k " " sq ns sq
+                }
+              }
+            }
+            out = (n_out > 0 ? out ", " : " ") tok
+            n_out++
+          }
+          tok = ""
+        } else {
+          tok = tok ch
+        }
+      }
+      return prefix out " " suffix
+    }
     function rule_body(line,    s) {
       s = line
       sub(/^[[:space:]]*-[[:space:]]*/, "", s)
       if (substr(s, 1, 1) == sq || substr(s, 1, 1) == "\"") s = substr(s, 2)
-      return s
-    }
-    function sanitize_doh(s) {
-      gsub(/https:\/\/dns\.cloudflare\.com\/dns-query/, ns, s)
-      gsub(/https:\/\/1\.1\.1\.1\/dns-query/, ns, s)
-      gsub(/https:\/\/1\.0\.0\.1\/dns-query/, ns, s)
-      gsub(/https:\/\/dns\.google\/dns-query/, ns, s)
-      gsub(/https:\/\/8\.8\.8\.8\/dns-query/, ns, s)
-      gsub(/https:\/\/8\.8\.4\.4\/dns-query/, ns, s)
-      gsub(/tls:\/\/dns\.cloudflare\.com/, ns, s)
-      gsub(/tls:\/\/1\.1\.1\.1/, ns, s)
-      gsub(/tls:\/\/dns\.google/, ns, s)
-      if (want_fb == 1) {
-        gsub(/127\.0\.0\.1:5591/, ns, s)
-      } else {
-        # 保护机场原本的国内 DoH URL（如 https://223.5.5.5/dns-query），仅替换独立裸 IP 223.5.5.5
-        gsub(/https:\/\/223\.5\.5\.5\/dns-query/, "__RMG_KEEP_ALIDOH__", s)
-        gsub(/tls:\/\/223\.5\.5\.5/, "__RMG_KEEP_ALIDOT__", s)
-        gsub(/223\.5\.5\.5/, ns, s)
-        gsub(/__RMG_KEEP_ALIDOH__/, "https://223.5.5.5/dns-query", s)
-        gsub(/__RMG_KEEP_ALIDOT__/, "tls://223.5.5.5", s)
-      }
       return s
     }
     function append_fip_inline(line, pat, item) {
@@ -131,18 +299,15 @@ patch_clash() {
       in_dns=0; seen_dns=0; in_sniffer=0; seen_sniffer=0; in_rules=0; dns_ind=""
       st_ns=0; em_ns=0; st_dns=0; em_dns=0; st_fb=0
       st_fip=0; seen_fip=0; fip_ind=""; fip_key_ind="    "
-      st_nsp=0; nsp_ind=0
+      st_nsp=0; nsp_ind=0; nsp_em_ns=0
       in_ng_blk=0; need_top_rules=0; f_g=0
-      want_fb=(ns == "127.0.0.1:5591" ? 0 : 1)
       fip_cnt=0; rw_cnt=0
-      # 单点维护 fake-ip-filter：使用 geosite:private + geosite:cn + geosite:category-ads-all（若可用）体系化交回 AGH 解析
-      # 彻底根治海外/跨国广告（DoubleClick/AdSense/tanx/app-measurement）及 AGH 自定义重写域名被 fake-ip 架空穿透
+      # 单点维护 fake-ip-filter：geosite:private + geosite:cn + geosite:category-ads-all（若可用）交回 AGH 解析
       add_fip_rule("geosite:private", "geosite:private")
       add_fip_rule("geosite:cn", "geosite:cn")
       if (has_ads == 1) {
         add_fip_rule("geosite:category-ads-all", "geosite:category-ads-all")
       }
-      # 补充实测漏出 geosite:cn 与旧版 geosite:category-ads-all 的高频纯广告/追踪联盟根域（仍交回 AGH 裁决，100% 尊重白名单）
       add_fip_rule("+.tanx.com", "tanx\\.com")
       add_fip_rule("+.mmstat.com", "mmstat\\.com")
       add_fip_rule("+.outbrain.com", "outbrain\\.com")
@@ -217,10 +382,22 @@ patch_clash() {
       if (st_nsp == 1) {
         if ($0 ~ /^[[:space:]]*(#.*)?$/) { print; next }
         match($0,/^[[:space:]]*/)
-        if (RLENGTH <= nsp_ind) {
-          st_nsp=0
+        ind = RLENGTH
+        if (ind <= nsp_ind) {
+          st_nsp=0; nsp_em_ns=0
+        } else if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
+          val = $0
+          sub(/^[[:space:]]*-[[:space:]]*/, "", val)
+          if (is_rcode_val(val)) {
+            print
+          } else if (!nsp_em_ns) {
+            print substr($0, 1, ind) "- " ns
+            nsp_em_ns=1
+          }
+          next
         } else {
-          print sanitize_doh($0); next
+          print rewrite_nsp_kv_line($0)
+          next
         }
       }
     }
@@ -251,10 +428,10 @@ patch_clash() {
       match($0,/^[[:space:]]*/); print substr($0,1,RLENGTH) "append-system-dns: false"; next
     }
     in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*\{/ {
-      print sanitize_doh($0); next
+      print rewrite_nsp_flow_line($0); next
     }
     in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*(#.*)?$/ {
-      match($0,/^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; print; next
+      match($0,/^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; nsp_em_ns=0; print; next
     }
     in_dns && /^[[:space:]]*fake-ip-filter:[[:space:]]*\[/ {
       seen_fip=1
@@ -366,9 +543,7 @@ patch_clash() {
 
   if [ -f "$META_OVERRIDE" ]; then
     local ov_orig="$BKDIR/override.json.orig"
-    if [ ! -f "$ov_orig" ] && ! grep -q "dot\.sb" "$META_OVERRIDE" 2>/dev/null; then
-      cp -a "$META_OVERRIDE" "$ov_orig" 2>/dev/null
-    elif [ ! -f "$ov_orig" ]; then
+    if [ ! -f "$ov_orig" ]; then
       cp -a "$META_OVERRIDE" "$ov_orig" 2>/dev/null
     fi
     if [ "$target_ns" = "$NS5591" ]; then
@@ -377,14 +552,14 @@ patch_clash() {
       printf '%s\n' '{"dns":{"enable":true,"enhanced-mode":"fake-ip","nameserver":["223.5.5.5","119.29.29.29"],"fallback":[],"default-nameserver":["223.5.5.5"]}}' > "$ov_tmp"
     fi
     if [ -s "$ov_tmp" ] && ! cmp -s "$ov_tmp" "$META_OVERRIDE" 2>/dev/null; then
-      date +%s > "$RUN/.patch_ts" 2>/dev/null
+      printf '%s %s\n' "$(date +%s 2>/dev/null)" "$UUID" > "$RUN/.patch_ts" 2>/dev/null
       cat "$ov_tmp" > "$META_OVERRIDE" && changed=1
     fi
     rm -f "$ov_tmp"
   fi
 
   if ! cmp -s "$cfg_tmp" "$CFG" 2>/dev/null; then
-    date +%s > "$RUN/.patch_ts" 2>/dev/null
+    printf '%s %s\n' "$(date +%s 2>/dev/null)" "$UUID" > "$RUN/.patch_ts" 2>/dev/null
     cat "$cfg_tmp" > "$CFG" && changed=1
   fi
   rm -f "$cfg_tmp"
@@ -398,62 +573,312 @@ patch_clash() {
 }
 
 is_profile_patched() {
-  local exp_ns="${1:-$NS5591}"
+  local exp_ns="${1:-$NS5591}" has_ads=0 rw_list=""
   active_profile || return 1
-  grep -q "$PATCH_MARKER" "$CFG" 2>/dev/null || return 1
-  grep -q "rmg_netguard_blk_end" "$CFG" 2>/dev/null || return 1
-  grep -qE "^dns:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
-  grep -qE "^sniffer:[[:space:]]*(#.*)?$" "$CFG" 2>/dev/null || return 1
-  grep -qF "IP-CIDR,0.0.0.0/32,REJECT,no-resolve" "$CFG" 2>/dev/null || return 1
-  grep -qF "IP-CIDR6,::/128,REJECT,no-resolve" "$CFG" 2>/dev/null || return 1
-  awk '/^sniffer:[[:space:]]*(#.*)?$/{f=1;next} /^[A-Za-z0-9_-]+:/{f=0} f && /override-destination:[[:space:]]*true/{exit 1}' "$CFG" 2>/dev/null || return 1
-  if grep -qE "^[[:space:]]*nameserver:" "$CFG" 2>/dev/null; then
-    grep -q "$exp_ns" "$CFG" 2>/dev/null || return 1
-  fi
-  for _fpat in \
-    "geosite:private" \
-    "geosite:cn" \
-    "samsungconnectivity\.com" \
-    "mcdn\.bilivideo\.cn" \
-    "mcdn\.bilivideo\.com" \
-    "szbdyd\.com" \
-    "wind\.com\.cn" \
-    "windin\.com" \
-    "tanx\.com" \
-    "mmstat\.com" \
-    "outbrain\.com" \
-    "criteo\.com" \
-    "criteo\.net" \
-    "pubmatic\.com" \
-    "rubiconproject\.com" \
-    "openx\.net" \
-    "adnxs\.com" \
-    "casalemedia\.com" \
-    "bidswitch\.net" \
-    "smartadserver\.com" \
-    "adsrvr\.org" \
-    "moatads\.com" \
-    "adsafeprotected\.com" \
-    "scorecardresearch\.com" \
-    "quantserve\.com" \
-    "amazon-adsystem\.com"
-  do
-    grep -qE "$_fpat" "$CFG" 2>/dev/null || return 1
-  done
-  if clash_has_geosite_ads; then
-    grep -qF "geosite:category-ads-all" "$CFG" 2>/dev/null || return 1
-  fi
-  local _rwd
-  for _rwd in $(agh_rewrite_domains); do
-    grep -qF "DOMAIN,${_rwd},DIRECT" "$CFG" 2>/dev/null || return 1
-    awk '/^dns:[[:space:]]*(#.*)?$/{f=1;next} /^[A-Za-z0-9_-]+:/{f=0} f' "$CFG" 2>/dev/null | grep -qF "$_rwd" || return 1
-  done
+  clash_has_geosite_ads && has_ads=1
+  rw_list=$(agh_rewrite_domains)
+
   if [ -f "$META_OVERRIDE" ]; then
-    grep -q "$exp_ns" "$META_OVERRIDE" 2>/dev/null || return 1
-    grep -qE "dot\.sb|dns\.google|1\.1\.1\.1" "$META_OVERRIDE" 2>/dev/null && return 1
+    grep -qF "\"nameserver\":[\"${exp_ns}\"" "$META_OVERRIDE" 2>/dev/null || return 1
+    if [ "$exp_ns" != "$NS5591" ]; then
+      grep -qF "$NS5591" "$META_OVERRIDE" 2>/dev/null && return 1
+    fi
+    grep -qE "dot\.sb|doh\.sb|dns\.quad9\.net|one\.one\.one\.one|1\.0\.0\.1|1\.1\.1\.1|dns\.google|8\.8\.8\.8|8\.8\.4\.4|doh\.pub|dns\.alidns\.com|alidns\.com|public\.dns\.iij\.jp|doh\.dns\.sb|onedns\.net|openbld\.net" "$META_OVERRIDE" 2>/dev/null && return 1
   fi
-  grep -v '^[[:space:]]*#' "$CFG" 2>/dev/null | grep -qE "(https://(dns\.cloudflare\.com|1\.1\.1\.1|1\.0\.0\.1|dns\.google|8\.8\.8\.8|8\.8\.4\.4)/dns-query|tls://(dns\.cloudflare\.com|1\.1\.1\.1|dns\.google))" && return 1
-  return 0
+
+  awk -v exp_ns="$exp_ns" -v marker="$PATCH_MARKER" -v has_ads="$has_ads" -v rw_list="$rw_list" -v sq="'" '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function unquote(s,    c1, c2, len) {
+      s = trim(s)
+      len = length(s)
+      if (len >= 2) {
+        c1 = substr(s, 1, 1)
+        c2 = substr(s, len, 1)
+        if ((c1 == sq && c2 == sq) || (c1 == "\"" && c2 == "\"")) {
+          s = substr(s, 2, len - 2)
+        }
+      }
+      return trim(s)
+    }
+    function strip_comment(s,    i, len, ch, q) {
+      q = ""
+      len = length(s)
+      for (i = 1; i <= len; i++) {
+        ch = substr(s, i, 1)
+        if (q != "") {
+          if (ch == q) q = ""
+        } else {
+          if (ch == sq || ch == "\"") {
+            q = ch
+          } else if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) {
+            return substr(s, 1, i - 1)
+          }
+        }
+      }
+      return s
+    }
+    function is_allowed_ns(v,    u) {
+      u = unquote(strip_comment(v))
+      return (u == exp_ns || tolower(u) ~ /^rcode:\/\//)
+    }
+    function check_inline_list_ns(v,    inner, i, len, ch, q, tok, tclean) {
+      inner = trim(strip_comment(v))
+      if (substr(inner, 1, 1) == "[") inner = substr(inner, 2)
+      if (substr(inner, length(inner), 1) == "]") inner = substr(inner, 1, length(inner) - 1)
+      len = length(inner)
+      q = ""; tok = ""
+      for (i = 1; i <= len + 1; i++) {
+        ch = (i <= len ? substr(inner, i, 1) : ",")
+        if (q != "") {
+          tok = tok ch
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+          tok = tok ch
+        } else if (ch == ",") {
+          tclean = trim(tok)
+          if (tclean != "" && !is_allowed_ns(tclean)) return 0
+          tok = ""
+        } else {
+          tok = tok ch
+        }
+      }
+      return 1
+    }
+    function find_kv_colon(s,    i, len, ch, q, nxt) {
+      q = ""
+      len = length(s)
+      for (i = 1; i <= len; i++) {
+        ch = substr(s, i, 1)
+        if (q != "") {
+          if (ch == q) q = ""
+        } else if (ch == sq || ch == "\"") {
+          q = ch
+        } else if (ch == ":") {
+          nxt = (i < len ? substr(s, i + 1, 1) : "")
+          if (nxt == "" || nxt ~ /[[:space:]]/) return i
+        }
+      }
+      return 0
+    }
+    function check_nsp_flow(line,    p_open, p_close, body, i, len, ch, q, brk, tok, cpos, v) {
+      p_open = index(line, "{")
+      if (p_open == 0) return 1
+      p_close = p_open; len = length(line); q = ""
+      for (i = p_open + 1; i <= len; i++) {
+        ch = substr(line, i, 1)
+        if (q != "") { if (ch == q) q = "" }
+        else if (ch == sq || ch == "\"") q = ch
+        else if (ch == "}") p_close = i
+      }
+      if (p_close <= p_open) return 1
+      body = substr(line, p_open + 1, p_close - p_open - 1)
+      if (trim(body) == "") return 1
+      len = length(body); q = ""; brk = 0; tok = ""
+      for (i = 1; i <= len + 1; i++) {
+        ch = (i <= len ? substr(body, i, 1) : ",")
+        if (q != "") { tok = tok ch; if (ch == q) q = "" }
+        else if (ch == sq || ch == "\"") { q = ch; tok = tok ch }
+        else if (ch == "[") { brk++; tok = tok ch }
+        else if (ch == "]") { if (brk > 0) brk--; tok = tok ch }
+        else if (ch == "," && brk == 0) {
+          tok = trim(tok)
+          if (tok != "") {
+            cpos = find_kv_colon(tok)
+            if (cpos > 0) {
+              v = trim(substr(tok, cpos + 1))
+              if (substr(v, 1, 1) == "[") {
+                if (!check_inline_list_ns(v)) return 0
+              } else if (!is_allowed_ns(v)) {
+                return 0
+              }
+            }
+          }
+          tok = ""
+        } else {
+          tok = tok ch
+        }
+      }
+      return 1
+    }
+    function add_req_fip(pat) {
+      fip_cnt++; fip_pats[fip_cnt] = pat; fip_ok[fip_cnt] = 0
+    }
+    function scan_fip_line(line,    k) {
+      for (k = 1; k <= fip_cnt; k++) {
+        if (line ~ fip_pats[k]) fip_ok[k] = 1
+      }
+    }
+    function rule_body(line,    s) {
+      s = line
+      sub(/^[[:space:]]*-[[:space:]]*/, "", s)
+      if (substr(s, 1, 1) == sq || substr(s, 1, 1) == "\"") s = substr(s, 2)
+      return trim(s)
+    }
+    BEGIN {
+      in_dns=0; seen_dns=0; in_sniffer=0; seen_sniffer=0; in_rules=0; seen_rules=0
+      st_ns=0; seen_ns=0; ns_ok=0; bad_ns=0
+      st_fb=0; bad_fb=0
+      st_fip=0; fip_cnt=0
+      st_nsp=0; nsp_ind=0; bad_nsp=0
+      bad_sniff=0
+      has_marker=0; has_blk_end=0; has_rej4=0; has_rej6=0
+      rw_cnt=0
+
+      add_req_fip("geosite:private")
+      add_req_fip("geosite:cn")
+      if (has_ads == 1) add_req_fip("geosite:category-ads-all")
+      add_req_fip("samsungconnectivity\\.com")
+      add_req_fip("mcdn\\.bilivideo\\.cn")
+      add_req_fip("mcdn\\.bilivideo\\.com")
+      add_req_fip("szbdyd\\.com")
+      add_req_fip("wind\\.com\\.cn")
+      add_req_fip("windin\\.com")
+      add_req_fip("tanx\\.com")
+      add_req_fip("mmstat\\.com")
+      add_req_fip("outbrain\\.com")
+      add_req_fip("criteo\\.com")
+      add_req_fip("criteo\\.net")
+      add_req_fip("pubmatic\\.com")
+      add_req_fip("rubiconproject\\.com")
+      add_req_fip("openx\\.net")
+      add_req_fip("adnxs\\.com")
+      add_req_fip("casalemedia\\.com")
+      add_req_fip("bidswitch\\.net")
+      add_req_fip("smartadserver\\.com")
+      add_req_fip("adsrvr\\.org")
+      add_req_fip("moatads\\.com")
+      add_req_fip("adsafeprotected\\.com")
+      add_req_fip("scorecardresearch\\.com")
+      add_req_fip("quantserve\\.com")
+      add_req_fip("amazon-adsystem\\.com")
+
+      if (rw_list != "") {
+        n_rw = split(rw_list, tmp_rw, /[[:space:]]+/)
+        for (i = 1; i <= n_rw; i++) {
+          if (tmp_rw[i] != "") {
+            rw_cnt++
+            rw_arr[rw_cnt] = tmp_rw[i]
+            rw_ok[rw_cnt] = 0
+            pat = tmp_rw[i]
+            gsub(/\./, "\\.", pat)
+            add_req_fip("(^|[^A-Za-z0-9._-])" pat "([^A-Za-z0-9._-]|$)")
+          }
+        }
+      }
+    }
+    {
+      if (index($0, marker) > 0) has_marker = 1
+      if ($0 ~ /rmg_netguard_blk_end/) has_blk_end = 1
+      if (st_ns == 1) {
+        if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
+          v = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", v)
+          if (unquote(strip_comment(v)) == exp_ns) ns_ok = 1
+          else bad_ns = 1
+          next
+        }
+        if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+        st_ns = 0
+      }
+      if (st_fb == 1) {
+        if ($0 ~ /^[[:space:]]*-[[:space:]]/) { bad_fb = 1; next }
+        if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+        st_fb = 0
+      }
+      if (st_fip == 1) {
+        if ($0 ~ /^[[:space:]]*-[[:space:]]/) { scan_fip_line($0); next }
+        if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+        st_fip = 0
+      }
+      if (st_nsp == 1) {
+        if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+        match($0, /^[[:space:]]*/)
+        ind = RLENGTH
+        if (ind <= nsp_ind) {
+          st_nsp = 0
+        } else if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
+          v = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", v)
+          if (!is_allowed_ns(v)) bad_nsp = 1
+          next
+        } else {
+          cpos = find_kv_colon($0)
+          if (cpos > 0) {
+            v = trim(substr($0, cpos + 1))
+            if (v != "" && substr(v, 1, 1) != "#") {
+              if (substr(v, 1, 1) == "[") {
+                if (!check_inline_list_ns(v)) bad_nsp = 1
+              } else if (!is_allowed_ns(v)) {
+                bad_nsp = 1
+              }
+            }
+          }
+          next
+        }
+      }
+    }
+    /^dns:[[:space:]]*(#.*)?$/ { in_dns=1; seen_dns=1; in_sniffer=0; in_rules=0; next }
+    /^sniffer:[[:space:]]*(#.*)?$/ { in_sniffer=1; seen_sniffer=1; in_dns=0; in_rules=0; next }
+    /^rules:[[:space:]]*(#.*)?$/ { in_rules=1; seen_rules=1; in_dns=0; in_sniffer=0; next }
+    /^[A-Za-z0-9_-]+:/ { in_dns=0; in_sniffer=0; in_rules=0; next }
+    in_sniffer && /override-destination:[[:space:]]*true/ { bad_sniff=1; next }
+    in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*\{/ {
+      if (!check_nsp_flow($0)) bad_nsp = 1
+      next
+    }
+    in_dns && /^[[:space:]]*nameserver-policy:[[:space:]]*(#.*)?$/ {
+      match($0, /^[[:space:]]*/); nsp_ind=RLENGTH; st_nsp=1; next
+    }
+    in_dns && /^[[:space:]]*nameserver:[[:space:]]*\[/ {
+      seen_ns=1
+      v = $0; sub(/^[[:space:]]*nameserver:[[:space:]]*/, "", v)
+      if (check_inline_list_ns(v) && index(v, exp_ns) > 0) ns_ok = 1
+      else bad_ns = 1
+      next
+    }
+    in_dns && /^[[:space:]]*nameserver:([[:space:]]*(#.*)?)?$/ {
+      seen_ns=1; st_ns=1; next
+    }
+    in_dns && /^[[:space:]]*fallback:[[:space:]]*\[/ {
+      v = trim(strip_comment($0))
+      sub(/^[[:space:]]*fallback:[[:space:]]*/, "", v)
+      if (v !~ /^\[[[:space:]]*\]$/) bad_fb = 1
+      next
+    }
+    in_dns && /^[[:space:]]*fallback:([[:space:]]*(#.*)?)?$/ {
+      st_fb=1; next
+    }
+    in_dns && /^[[:space:]]*fake-ip-filter:[[:space:]]*\[/ {
+      scan_fip_line($0); next
+    }
+    in_dns && /^[[:space:]]*fake-ip-filter:([[:space:]]*(#.*)?)?$/ {
+      st_fip=1; next
+    }
+    in_rules && /^[[:space:]]*-[[:space:]]/ {
+      rb = rule_body($0)
+      if (rb == "IP-CIDR,0.0.0.0/32,REJECT,no-resolve") has_rej4 = 1
+      if (rb == "IP-CIDR6,::/128,REJECT,no-resolve") has_rej6 = 1
+      for (i = 1; i <= rw_cnt; i++) {
+        if (rb == "DOMAIN," rw_arr[i] ",DIRECT") rw_ok[i] = 1
+      }
+    }
+    END {
+      if (!seen_dns || !seen_sniffer || !seen_rules) exit 1
+      if (!has_marker || !has_blk_end || !has_rej4 || !has_rej6) exit 1
+      if (bad_sniff || bad_fb || bad_nsp || bad_ns) exit 1
+      if (seen_ns && !ns_ok) exit 1
+      for (k = 1; k <= fip_cnt; k++) {
+        if (!fip_ok[k]) exit 1
+      }
+      for (i = 1; i <= rw_cnt; i++) {
+        if (!rw_ok[i]) exit 1
+      }
+      exit 0
+    }
+  ' "$CFG" 2>/dev/null
 }
 
 refresh_clash_watch() {
@@ -480,13 +905,14 @@ ensure_listeners() {
     pf="$RUN/inotify.pid"; p=""; alive=0
     p=$(ng_alive_pidfile "$pf" "on_agh.sh") || p=""
     if [ -n "$p" ]; then
-      if [ ! -d /data/adb/modules/AdGuardHome ] || grep -q "/data/adb/modules/AdGuardHome" "/proc/$p/cmdline" 2>/dev/null; then
+      if [ ! -d /data/adb/modules/AdGuardHome ] || cmdline_has "$p" "/data/adb/modules/AdGuardHome"; then
         alive=1
       else
         kill "$p" 2>/dev/null
       fi
     fi
     if [ "$alive" = "0" ]; then
+      kill_verified_ng "rmg_netguard/scripts/on_agh.sh" TERM
       local agh_watch="/data/adb/agh:ndwy"
       [ -d /data/adb/agh/bin ] && agh_watch="${agh_watch} /data/adb/agh/bin:ndwy"
       [ -d /data/adb/modules/AdGuardHome ] && agh_watch="${agh_watch} /data/adb/modules/AdGuardHome:nd"
@@ -501,6 +927,7 @@ ensure_listeners() {
     pf="$RUN/clash_inotify.pid"; p=""; alive=0
     ng_alive_pidfile "$pf" "on_clash.sh" >/dev/null && alive=1
     if [ "$alive" = "0" ]; then
+      kill_verified_ng "rmg_netguard/scripts/on_clash.sh" TERM
       local watch_args="${meta_base}/files:nd" _pdir
       [ -d "${meta_base}/shared_prefs" ] && watch_args="${watch_args} ${meta_base}/shared_prefs:wy"
       [ -d "${meta_base}/files/clash" ] && watch_args="${watch_args} ${meta_base}/files/clash:wy"
@@ -517,10 +944,9 @@ ensure_listeners() {
 
 sync_all() {
   [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && return 0
-  local p port_ok=0 v_up=0
+  local p port_ok=0
   p=$(agh_pid)
   [ "$p" != "0" ] && agh_port_up && port_ok=1
-  vpn_up && v_up=1
 
   if [ "$(mode_get)" = "auto" ]; then
     ensure_agh_direct_route
@@ -538,16 +964,16 @@ sync_all() {
     do_detach >/dev/null
   fi
 
-  if [ "$(integ_get)" = "on" ]; then
-    if [ "$port_ok" = "0" ] && [ ! -f "$FLAG_FB" ]; then
-      patch_clash "223.5.5.5" && touch "$FLAG_FB" && log_ev "INTEG" "AGH offline -> fallback 223.5.5.5"
+  if [ "$(mode_get)" = "auto" ] && [ "$(integ_get)" = "on" ]; then
+    if [ "$port_ok" = "0" ] && active_profile && { [ ! -f "$FLAG_FB" ] || ! is_profile_patched "223.5.5.5"; }; then
+      patch_clash "223.5.5.5" && touch "$FLAG_FB" && log_ev "INTEG" "AGH offline -> fallback 223.5.5.5 ($UUID)"
     elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
       if active_profile; then
         patch_clash "$NS5591" && rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> restored $NS5591"
       else
         rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> cleared stale fallback flag"
       fi
-    elif [ "$port_ok" = "1" ] && active_profile && ! is_profile_patched; then
+    elif [ "$port_ok" = "1" ] && active_profile && ! is_profile_patched "$NS5591"; then
       patch_clash "$NS5591" && [ "$PATCH_CHANGED" = "1" ] && log_ev "INTEG" "profile/override drift detected -> re-patched $UUID"
     fi
   elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
@@ -566,6 +992,7 @@ do_stop() {
   iptables -w -t nat -D "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null
   ip6tables -w -t filter -D "$AGH_BLOCK6" -o tun+ -j RETURN 2>/dev/null
   ip6tables -w -t nat -D "$AGH_CHAIN6" -o tun+ -j RETURN 2>/dev/null
+  clear_extra_if_bypass
   local uids uid
   uids=$(grep -E 'com\.google\.android\.captiveportallogin |com\.google\.android\.networkstack ' /data/system/packages.list 2>/dev/null | cut -d' ' -f2)
   [ -z "$uids" ] && uids="10173 1073"
@@ -579,17 +1006,21 @@ do_stop() {
   echo "OK: stopped"
 }
 
-# 核心 3：检测运行中的 Clash 内存配置是否落后于磁盘已补丁文件（防“磁盘已改、内存未重载”盲区）
+# 核心 3：检测运行中的 Clash 内存配置是否落后于磁盘已补丁文件（使用 /proc/stat btime + /proc/$pid/stat starttime，规避 stat /proc/$pid 误报）
 clash_is_stale() {
   vpn_up || return 1
   active_profile || return 1
-  local cfg_ts="" pid="" best_ts=0 p_ts=""
+  local cfg_ts="" pid="" best_ts=0 p_ts="" btime="" ticks=""
   cfg_ts=$(stat -c %Y "$CFG" 2>/dev/null)
   case "$cfg_ts" in ''|*[!0-9]*) return 1 ;; esac
+  btime=$(awk '/^btime[[:space:]]+/ { print $2; exit }' /proc/stat 2>/dev/null)
+  case "$btime" in ''|*[!0-9]*) return 1 ;; esac
   for pid in $(pidof "$META_PKG" "${META_PKG}:background" 2>/dev/null); do
     case "$pid" in ''|*[!0-9]*) continue ;; esac
-    p_ts=$(stat -c %Y "/proc/$pid" 2>/dev/null)
-    case "$p_ts" in ''|*[!0-9]*) continue ;; esac
+    [ -r "/proc/$pid/stat" ] || continue
+    ticks=$(awk '{ i = index($0, ")"); while ((j = index(substr($0, i + 1), ")")) > 0) i += j; s = substr($0, i + 2); n = split(s, a, /[[:space:]]+/); if (n >= 20) print a[20] }' "/proc/$pid/stat" 2>/dev/null)
+    case "$ticks" in ''|*[!0-9]*) continue ;; esac
+    p_ts=$(( btime + ticks / 100 ))
     [ "$p_ts" -gt "$best_ts" ] && best_ts="$p_ts"
   done
   [ "$best_ts" -gt 0 ] || return 1

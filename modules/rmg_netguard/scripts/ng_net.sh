@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_net.sh — RMG NetGuard v3.4.2 策略路由/Socket清理/iptables旁路与挂载 (sourced by netguard.sh)
+# ng_net.sh — RMG NetGuard v3.4.3 策略路由/Socket清理/iptables旁路与挂载 (sourced by netguard.sh)
 
 # 核心 1A：AGH 上游防倒灌策略路由（自建私有锚点 pref 24500 nop，位于 24000 (tun0) 之后、所有物理网卡默认路由之前；
 # pref 17500 使用精确掩码 0x0/0x3ffff 仅匹配未绑定 netId 的 uid=0 套接字并跳转至 24500，绝不黑洞带 netId 的系统 5G/Wi-Fi DNS 探测；
@@ -145,6 +145,29 @@ clear_agh_direct_route() {
   [ "$c" -gt 0 ] && log_ev "RULE" "cleared ip rule pref 17500/24500 (count=$c)"
 }
 
+# 清理非 tun+ 的 extra_if -j RETURN 残留规则（传入 $1 时保留当前活跃的非 tun+ 接口）
+clear_extra_if_bypass() {
+  local keep="${1:-}" iface=""
+  if iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1; then
+    for iface in $(iptables -w -t nat -S "$AGH_CHAIN" 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+      [ -n "$keep" ] && [ "$iface" = "$keep" ] && continue
+      iptables -w -t nat -D "$AGH_CHAIN" -o "$iface" -j RETURN 2>/dev/null
+    done
+  fi
+  if ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+    for iface in $(ip6tables -w -t filter -S "$AGH_BLOCK6" 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+      [ -n "$keep" ] && [ "$iface" = "$keep" ] && continue
+      ip6tables -w -t filter -D "$AGH_BLOCK6" -o "$iface" -j RETURN 2>/dev/null
+    done
+  fi
+  if ip6tables -w -t nat -L "$AGH_CHAIN6" >/dev/null 2>&1; then
+    for iface in $(ip6tables -w -t nat -S "$AGH_CHAIN6" 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+      [ -n "$keep" ] && [ "$iface" = "$keep" ] && continue
+      ip6tables -w -t nat -D "$AGH_CHAIN6" -o "$iface" -j RETURN 2>/dev/null
+    done
+  fi
+}
+
 # 核心 1B：向 AGH 规则链顶部幂等注入 -o tun+ -j RETURN 及 CaptivePortal/NetworkStack 豁免
 ensure_tun_bypass() {
   [ "$(mode_get)" = "auto" ] || return 0
@@ -156,6 +179,7 @@ ensure_tun_bypass() {
   if vpn_up; then
     case "$VPN_IF" in tun[0-9]*) ;; *) extra_if="$VPN_IF" ;; esac
   fi
+  clear_extra_if_bypass "$extra_if"
 
   if iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1; then
     if ! iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null; then
@@ -224,12 +248,10 @@ agh_block_v6_enabled() {
 
 ensure_agh_attached() {
   agh_ipt_enabled || return 0
-  local attached=0
   if iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1; then
     if ! iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null; then
       if iptables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN" 2>/dev/null; then
         log_ev "CTRL" "attached OUTPUT -> $AGH_CHAIN"
-        attached=1
       fi
     fi
   fi
@@ -237,13 +259,12 @@ ensure_agh_attached() {
     if ! ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null; then
       if ip6tables -w -t filter -I OUTPUT 1 -j "$AGH_BLOCK6" 2>/dev/null; then
         log_ev "CTRL" "attached OUTPUT -> $AGH_BLOCK6"
-        attached=1
       fi
     fi
   fi
   if ip6tables -w -t nat -L "$AGH_CHAIN6" >/dev/null 2>&1; then
     if ! ip6tables -w -t nat -C OUTPUT -j "$AGH_CHAIN6" 2>/dev/null; then
-      ip6tables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN6" 2>/dev/null && attached=1
+      ip6tables -w -t nat -I OUTPUT 1 -j "$AGH_CHAIN6" 2>/dev/null
     fi
   fi
   return 0

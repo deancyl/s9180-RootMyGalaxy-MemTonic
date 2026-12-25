@@ -2,6 +2,23 @@
 
 ---
 
+## RMG NetGuard v3.4.3 (vc51) — 堵住 Clash `nameserver-policy` 绕过、阿里双主零超时、30m 体检去噪与并发/启动全栈加固（2026-12-25）
+
+### 白话速览（你实际会感受到的变化）
+- **彻底堵住 Clash 订阅绕过 AdGuardHome 的后门**：此前部分订阅把 `cn`/`apple-cn`/`microsoft@cn`/`steam@cn` 等国内域名直接指给 `doh.pub`/`dns.alidns.com`/裸 IP，导致 `afp.alicdn.com` 等广告穿透返回真实 IP；现全量收口回 AGH 裁决（保留 `rcode://success` 与 `proxy-server-nameserver` 防死锁）。
+- **联通 5G 下告别超时刷屏**：实测 `1.12.12.12:53` 在联通 5G 持续丢包超时，`119.29.29.29:53` 偶发 TCP 超时；默认极速纯 UDP 改为阿里双主 **`223.5.5.5` + `223.6.6.6`** + 备 `119.29.29.29`，连续解析零错误零超时。
+- **体检不再被数小时前的漫游旧账挂黄牌**：`agh_log_health` 引入 30 分钟时间窗，区分 TUN 倒灌 / 持续多分钟超时 / 瞬时尖峰 / 历史过期。
+- **不再漏报“Clash 未重载新补丁”**：修复 `clash_is_stale` 误用 `/proc/$pid` mtime 的老 bug，精准计算进程真实启动时间。
+- **底层全栈加固**：修复 AGH `history.log` 吞事件、离线切订阅滞留死 `5591`、无 `flock` 击穿锁、开机脚本同步阻塞/1.5s 强杀写盘、内联 `user_rules` 破坏 YAML、WebUI 重复绑定与转义缺失及 `fcm_audit` 误查本地列。
+
+### 技术细节与修复清单
+- `ng_clash.sh` / `on_clash.sh`：`nameserver-policy`（块式+流式）非 `rcode://` 上游全量改写为 `$ns` 并同键去重；`clash_is_stale()` 改用 `btime + starttime/100`；`is_profile_patched()` 分段精确校验且离线 `override.json` 拒含 `$NS5591`；`sync_all()` 补齐离线熔断漂移分支且 `observe` 只读；`.patch_ts` 带 UUID 抑制不吞 `service.xml` 切换。
+- `ng_agh_diag.sh` / `webroot/index.html`：纯 UDP 默认改 `223.5.5.5`+`223.6.6.6`（备 `119.29.29.29`）、`fastest_timeout` 联动（`fast=1s`/`relaxed=1.5s`）；修复 `dns_ind` 污染并展开内联 `user_rules` 去空项；`agh_log_audit()` 30m 纯 awk 时间窗；`do_wl_list()` `match()` 精确切片；`fcm_audit()` 改为 `ss -H -n -t -p` 匹配对端 `$5`；`do_integ_off()` 全量还原备份；`do_repair()` 补齐离线熔断漂移；全 JSON 走 `_json_esc()`；WebUI 改 `data-domain` + 单一事件委托与 `&#39;` 转义。
+- `ng_core.sh` / `ng_net.sh` / `netguard.sh` / `on_agh.sh` / `service.sh` / 入口脚本：新增 `_json_esc()`（兼容 `bwk awk` 反斜杠转义）与 `cmdline_has()`（`tr '\0' '\n'`）；`with_lock()` 修复无 `flock` 回退击穿并扩至 `>=20s`；`mode_auto`/`mode_obs` 纳入锁；`on_agh.sh` 改尾缘 token 防抖并尊重 `enable_iptables=false`；`service.sh` 全量 `nohup` 异步解耦且移除 1.5s `SIGKILL`；`MODDIR` 规范化、清理非 `tun+` `extra_if` 规则。
+- **实机验证（`R5CW21C5WHB`）**：14/14 SHA256 一致、零重启热部署、移除 AGH 重复 `AWAvenue` (`id: 1732747955`)；阿里双主连测 7 域名 `bin.log` `27->27` 零超时；`doctor`: `10 ok / 1 warn / 0 fail`（唯一 `warn` 为真实 `clash_reload`）；`afp.alicdn.com` 双端 `0.0.0.0`，9/9 广告全拦，`fcm_health=ok`（IPv6 `5228`），`tombstones=64`（`delta=0`）。
+
+---
+
 ## RMG NetGuard v3.4.2 (vc50) — 修复 Clash `fake-ip` 穿透 AGH 广告拦截与 AGH 重写域名架空（2026-12-24）
 
 ### 白话速览（你实际会感受到的变化）

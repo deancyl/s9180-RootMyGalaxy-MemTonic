@@ -5,7 +5,9 @@ if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then
   exec /system/bin/sh "$0" "$@"
 fi
 MODDIR="${0%/*}"
-[ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_netguard"
+[ "$MODDIR" = "$0" ] && MODDIR="."
+MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd)
+[ -n "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_netguard"
 RUN="$MODDIR/run"
 BKDIR="$RUN/backups"
 META_PKG="com.github.metacubex.clash.meta"
@@ -18,7 +20,7 @@ _ng_kill_by_pidfile() {
   IFS= read -r raw < "$pf" 2>/dev/null
   p="${raw%%:*}"
   case "$p" in ''|*[!0-9]*) return 0 ;; esac
-  if [ -r "/proc/$p/cmdline" ] && grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null; then
+  if [ -r "/proc/$p/cmdline" ] && tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fq -- "$pat"; then
     case "$raw" in
       *:*)
         rec="${raw#*:}"
@@ -62,10 +64,25 @@ _ng_kill_proc inotifyd "on_agh.sh"
 _ng_kill_proc inotifyd "on_clash.sh"
 _ng_kill_proc sh "netguard.sh"
 
-# 移除本模块注入的所有 -o tun+、NetCheck UID 绕过与 pref 15900/17500/24500 规则
+# 移除本模块注入的所有 -o tun+、非 tun+ extra_if、NetCheck UID 绕过与 pref 15900/17500/24500 规则
 iptables -w -t nat -D ADGUARD_REDIRECT_DNS -o tun+ -j RETURN 2>/dev/null
 ip6tables -w -t filter -D ADGUARD_BLOCK_DNS -o tun+ -j RETURN 2>/dev/null
 ip6tables -w -t nat -D ADGUARD_REDIRECT_DNS6 -o tun+ -j RETURN 2>/dev/null
+if iptables -w -t nat -L ADGUARD_REDIRECT_DNS >/dev/null 2>&1; then
+  for _if in $(iptables -w -t nat -S ADGUARD_REDIRECT_DNS 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+    iptables -w -t nat -D ADGUARD_REDIRECT_DNS -o "$_if" -j RETURN 2>/dev/null
+  done
+fi
+if ip6tables -w -t filter -L ADGUARD_BLOCK_DNS >/dev/null 2>&1; then
+  for _if in $(ip6tables -w -t filter -S ADGUARD_BLOCK_DNS 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+    ip6tables -w -t filter -D ADGUARD_BLOCK_DNS -o "$_if" -j RETURN 2>/dev/null
+  done
+fi
+if ip6tables -w -t nat -L ADGUARD_REDIRECT_DNS6 >/dev/null 2>&1; then
+  for _if in $(ip6tables -w -t nat -S ADGUARD_REDIRECT_DNS6 2>/dev/null | awk '$1=="-A" && $3=="-o" && $5=="-j" && $6=="RETURN" && $4!="tun+" {print $4}'); do
+    ip6tables -w -t nat -D ADGUARD_REDIRECT_DNS6 -o "$_if" -j RETURN 2>/dev/null
+  done
+fi
 _uids=$(grep -E 'com\.google\.android\.captiveportallogin |com\.google\.android\.networkstack ' /data/system/packages.list 2>/dev/null | cut -d' ' -f2)
 [ -z "$_uids" ] && _uids="10173 1073"
 for _u in $_uids; do

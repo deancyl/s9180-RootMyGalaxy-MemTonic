@@ -9,7 +9,9 @@ case ":$PATH:" in
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
 esac
 MODDIR="${0%/*}"
-[ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_netguard"
+[ "$MODDIR" = "$0" ] && MODDIR="."
+MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd)
+[ -n "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_netguard"
 [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && exit 0
 RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
@@ -20,7 +22,7 @@ kill_by_pidfile() {
     IFS= read -r raw < "$pf" 2>/dev/null
     p="${raw%%:*}"
     case "$p" in ''|*[!0-9]*) ;; *)
-      if [ -r "/proc/$p/cmdline" ] && grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null; then
+      if [ -r "/proc/$p/cmdline" ] && tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fq -- "$pat"; then
         case "$raw" in
           *:*)
             rec="${raw#*:}"
@@ -68,51 +70,39 @@ _ng_kill_proc() {
   done
 }
 
-_ng_has_proc() {
-  local kind="$1" target="$2" cands="" p=""
-  cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$target" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
-  for p in $cands; do
-    [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
-    _ng_matches_proc "$p" "$kind" "$target" && return 0
-  done
-  return 1
-}
-
-# 清理旧版与现有残留进程（确保升级或重启时加载最新脚本，NUL argv 精确校验防误杀）
+# 清理旧版与现有监听器（确保升级或重启时加载最新脚本，NUL argv 精确校验防误杀）
 kill_by_pidfile "$RUN/inotify.pid" "on_agh.sh"
 kill_by_pidfile "$RUN/clash_inotify.pid" "on_clash.sh"
 _ng_kill_proc inotifyd "on_agh.sh" TERM
 _ng_kill_proc inotifyd "on_clash.sh" TERM
 _ng_kill_proc sh "guard.sh" TERM
 _ng_kill_proc sh "netguard.sh" TERM
-_w=0
-while [ "$_w" -lt 15 ]; do
-  _ng_has_proc sh "netguard.sh" || break
-  sleep 0.1 2>/dev/null || sleep 1
-  _w=$(( _w + 1 ))
-done
-_ng_kill_proc sh "netguard.sh" KILL
 
 # 每次启动/软重启/热部署时清除人工摘除标记，确保自动守卫闭环
 rm -f "$RUN/manual_detach" 2>/dev/null
 
-# 零延迟第一时间先锁死 24500 nop + 17500 goto 24500 策略路由并统一拉起双 inotifyd 监听器（抢在 AGH 启动联网前防止错绑 tun0）
-/system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
-
-# 异步在 +2s / +10s / +20s 补齐规则（覆盖 AGH 冷启动建链与软重启窗口；20s 后自动退出，0 常驻 Shell）
-(
-  if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
+# 完全异步解耦拉起守卫同步与补齐（不阻塞启动链、不后台化 shell 函数、不对正在写 YAML 的旧进程 1.5s SIGKILL）
+_NOHUP=""
+command -v nohup >/dev/null 2>&1 && _NOHUP="nohup"
+if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
+  $_NOHUP /system/bin/sh -c '
+    m="$1"
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 2
-    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 8
-    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 10
-    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
-  else
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+  ' _ "$MODDIR" </dev/null >/dev/null 2>&1 &
+else
+  $_NOHUP /system/bin/sh -c '
+    m="$1"
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 15
-    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
     sleep 15
-    /system/bin/sh "$MODDIR/scripts/netguard.sh" sync_rules >/dev/null 2>&1
-  fi
-) </dev/null >/dev/null 2>&1 &
+    /system/bin/sh "$m/scripts/netguard.sh" sync_rules >/dev/null 2>&1
+  ' _ "$MODDIR" </dev/null >/dev/null 2>&1 &
+fi
 exit 0

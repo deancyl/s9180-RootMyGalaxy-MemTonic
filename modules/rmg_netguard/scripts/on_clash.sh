@@ -1,8 +1,9 @@
 #!/system/bin/sh
-# Clash Meta inotifyd 回调: $1=事件 $2=目录 $3=文件名
+# on_clash.sh — RMG NetGuard v3.4.3 Clash Meta inotifyd 回调: $1=事件 $2=目录 $3=文件名
 unset ASH_STANDALONE
 MODDIR="${0%/*}"
 case "$MODDIR" in */scripts) MODDIR="${MODDIR%/scripts}" ;; *) MODDIR="/data/adb/modules/rmg_netguard" ;; esac
+MODDIR="$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd || printf '%s' "$MODDIR")"
 
 case "$3" in
   service_running.lock)
@@ -22,16 +23,26 @@ case "$3" in
     exec /system/bin/sh "$MODDIR/scripts/netguard.sh" on_clash_change "$3:$1"
     ;;
   service.xml)
+    # 切换激活订阅绝不受 .patch_ts 自触发抑制影响
     sleep 0.3
     exec /system/bin/sh "$MODDIR/scripts/netguard.sh" on_clash_change "prefs:$1"
     ;;
   config.yaml|override.json)
-    # 依赖 patch_clash() 写入的时间戳抑制自身写盘触发的递归回调；真实一致性由 is_profile_patched() 判定
+    # 仅抑制同 profile（或 override.json）在 patch_clash() 写盘后 1s 内产生的递归回调
     if [ -r "$MODDIR/run/.patch_ts" ]; then
-      _pts=""; read -r _pts < "$MODDIR/run/.patch_ts" 2>/dev/null
+      _pts=""; _puuid=""; _now=""
+      read -r _pts _puuid < "$MODDIR/run/.patch_ts" 2>/dev/null
       _now=$(date +%s 2>/dev/null)
+      _ev_uuid=""
+      if [ "$3" = "config.yaml" ]; then
+        _ev_uuid="${2##*/}"
+      fi
       case "${_pts}:${_now}" in [0-9]*:[0-9]*)
-        [ $(( _now - _pts )) -le 1 ] && exit 0
+        if [ $(( _now - _pts )) -le 1 ]; then
+          if [ "$3" = "override.json" ] || [ -z "$_puuid" ] || [ "$_ev_uuid" = "$_puuid" ]; then
+            exit 0
+          fi
+        fi
         ;;
       esac
     fi

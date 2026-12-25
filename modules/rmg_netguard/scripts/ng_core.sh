@@ -1,5 +1,20 @@
 #!/system/bin/sh
-# ng_core.sh — RMG NetGuard v3.4.2 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
+# ng_core.sh — RMG NetGuard v3.4.3 核心日志/锁/状态与AGH进程探测 (sourced by netguard.sh)
+
+_json_esc() {
+  printf '%s' "$1" | tr -d '\r' | tr '\n\t' '  ' | awk '{
+    gsub(/\\/, "\\\\\\\\")
+    gsub(/"/, "\\\"")
+    printf "%s", $0
+  }'
+}
+
+cmdline_has() {
+  local pid="$1" needle="$2"
+  [ -n "$pid" ] && [ -n "$needle" ] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -Fq -- "$needle"
+}
 
 log_ev() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >> "$LOG_FILE"
@@ -34,7 +49,7 @@ ng_alive_pidfile() {
   p="${raw%%:*}"
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$p/cmdline" ] || return 1
-  grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null || return 1
+  cmdline_has "$p" "$pat" || return 1
   case "$raw" in
     *:*)
       rec="${raw#*:}"
@@ -112,14 +127,18 @@ EOF
 }
 
 with_lock() {
-  [ -d "$LOCK_DIR" ] && rmdir "$LOCK_DIR" 2>/dev/null
   if command -v flock >/dev/null 2>&1; then
+    [ -d "$LOCK_DIR" ] && rmdir "$LOCK_DIR" 2>/dev/null
     (
       local i=0
       while ! flock -xn 9 2>/dev/null; do
-        i=$(( i + 1 ))
-        [ "$i" -ge 50 ] && return 1
-        sleep 0.1 2>/dev/null || sleep 1
+        if sleep 0.1 2>/dev/null; then
+          i=$(( i + 1 ))
+        else
+          sleep 1
+          i=$(( i + 10 ))
+        fi
+        [ "$i" -ge 200 ] && return 1
       done
       "$@"
     ) 9>"$LOCK_FILE"
@@ -127,13 +146,17 @@ with_lock() {
   fi
   local i=0
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-    i=$(( i + 1 ))
-    if [ "$i" -ge 15 ]; then
+    if sleep 0.2 2>/dev/null; then
+      i=$(( i + 1 ))
+    else
+      sleep 1
+      i=$(( i + 5 ))
+    fi
+    if [ "$i" -ge 100 ]; then
       rm -rf "$LOCK_DIR" 2>/dev/null
       mkdir "$LOCK_DIR" 2>/dev/null || return 1
       break
     fi
-    sleep 0.2 2>/dev/null || sleep 1
   done
   "$@"
   local rc=$?
