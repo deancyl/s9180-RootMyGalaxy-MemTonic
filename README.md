@@ -28,7 +28,7 @@
 |---|---|---|---|
 | **RMG MemTonic** | [`v2.0.13 (vc83)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v2.0.13) **`Latest`** | 2026-12-24 | **动态 `eval` 泄漏根治 + `pid:starttime` + `ps+tr` 精确防误杀**：消除 `scan_extreme_rogue()` 两天半多占 ~11.8MB `VmData` 的泄漏（双 TSV 快照），`compact_memory` 加 15s 超时与锁 `trap`，`incident` 加锁与 30s 冷却，`stop` 降至 **`580 ms`**；继承 `v2.0.12` 通知同步震动防死锁开关与蓝牙/媒体库动态观测。 |
 | **RMG NetGuard** | [`v3.4.1 (vc49)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/netguard-v3.4.1) | 2026-12-24 | **无损模块化拆分 + `ps+tr` 精确防误杀（11 项体检）**：`netguard.sh`（1,888→87 行）拆为 4 个分工子库，全链路 `pid:starttime` 与 `argv[0]/argv[1]` 精确核验消除 `pkill -f` 误杀（`refresh_clash_watch` `390 ms`、`doctor` `10 ok / 1 warn / 0 fail`）；继承 `v3.4.0` AGH 一键启停/白名单/1.2s·2.0s 两档纯 UDP。 |
-| **RootMyGalaxy APK** | [`v0.2.36-ksu332`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) | 2026-12-12 | 内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)** 增强变体，支持原生模块热安装（`#3901`）、`init` mount namespace（`#4032`）与 `late-load` 稳定性强化（`#4048`）。仅适用于 `S9180ZHS8FZG1` 及更早补丁。 |
+| **RootMyGalaxy APK** | [`v0.2.37-ksu332 (vc32)`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.37-ksu332) | 2026-12-27 | **24 次独立进程重试 + Release 去调试弹窗 + 更新器修复**：保留 24 次重试并改为独立进程 `EXPLOIT_ATTEMPTS=1` + 3s 冷却 + 周期预热；切换非调试 `release` 包消除 Android 16 16KB 弹窗（`48.69 MiB`）；修复误报 `MemTonic v2.0.13` 更新；内嵌 **KernelSU v3.3.2 (32767 / UAPI v7)**。 |
 
 完整历史记录见：
 - [`modules/rmg_memtonic/CHANGELOG.md`](modules/rmg_memtonic/CHANGELOG.md)
@@ -65,7 +65,7 @@ modules/
 
 ## 📲 快速使用与升级
 
-1. （仅限 `S9180ZHS8FZG1` 及更早）安装 [`rootmygalaxy-0.2.36-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.36-ksu332) 与官方 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
+1. （仅限 `S9180ZHS8FZG1` 及更早）安装 [`rootmygalaxy-0.2.37-ksu332.apk`](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/releases/tag/v0.2.37-ksu332) 与官方 [KernelSU Manager v3.3.2 (32767)](https://github.com/tiann/KernelSU/releases/tag/v3.3.2)；
 2. 打开 RootMyGalaxy 一键激活临时 Root，确认 KernelSU 管理器显示「工作中（越狱模式）」；
 3. 在管理器「模块」页按需刷入 `MemTonic-v2.0.13.zip` 与 `rmg-netguard-v3.4.1.zip`（**支持 `v3.3.2` 原生免重启热安装**）；
 4. 点开各模块卡片 `[< >]` 按钮查看 WebUI：MemTonic 检查健康分与息屏哨兵，NetGuard 执行 11 项全栈体检（目标 `fail=0`）。
@@ -80,7 +80,7 @@ modules/
 |---|---:|---|
 | `MemTonic-v2.0.13.zip` | `140,084` | `23bdaac4dfb04055b2370bd9743b73a65a3951e0fc38e4723cd33553423fd1fe` |
 | `rmg-netguard-v3.4.1.zip` | `38,582` | `4f81507bd71d737aa8a2d59dfafb79003704c7c5577a51eb0276cfb86b31eb58` |
-| `rootmygalaxy-0.2.36-ksu332.apk` | `68,342,066` | `d8db856b178537c8763435cb1661f290b150da0dc0d0bc228240fedf16c8da4b` |
+| `rootmygalaxy-0.2.37-ksu332.apk` | `51,055,326` | `980a0f0b1b50114f08366a1c54b2935aeb914d7e278e2b96ba9d671ed03f8c73` |
 | `ksud-dm3q-S9180ZHS8FZG1-332-kdp` | `5,420,920` | `f8d2c09d44cc2a609a04c3885cdbfcae63587f69470077f27cd5550dd42ccb0b` |
 | `android13-5.15_kernelsu-dm3q-S9180ZHS8FZG1-332.ko` | `507,272` | `6a14abfdec3f3e39bb2a1ac125721afefe5a52997adc47762a09905c2aca0253` |
 

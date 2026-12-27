@@ -4,6 +4,7 @@
 
 | 日期 | 里程碑 | 关键结论 |
 |---|---|---|
+| **2026-12-27** | **黑屏/临时 Root 失败 RCA + `v0.2.37-ksu332 (vc32)` Release 加固** | ① 黑屏确认面板关闭且内核/用户态存活，主因被 uptime 放大的 `5.15.189` `binder: Unexpected outstanding_txns`（`~982 行/秒`）冲刷 `last_kmsg`；澄清 `12-25`/`12-26` `PF_UR` 为主动 `SoftReboot`；② 重建并发布非调试 `release` 包 `v0.2.37-ksu332 (vc32)`（保留 24 次独立进程重试 + 3s 冷却、消除 16KB 弹窗与误报 `2.0.13` 更新）；③ 加固 `04-deploy-device.ps1` 默认 `v3.3.2` 与 ADB 冷启动判定。详见 [2026-12-27 报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-27-rmg-v0.2.37-blackscreen-rca-and-hardening.md) |
 | **2026-12-24** | **静态审计实机复核、三模块加固与 APK 对齐** | 实测确认旧副本 `v1.9.1` 未运行，修复活跃三模块 `eval` 泄漏/`pid:starttime`/`pkill -f` 误杀/Toybox `awk RS="\0"` 兼容性/压实超时锁 `trap`/`incident` 限流/`QSpeed` 止损 `20%`；设备 `RootMyGalaxy` APK 从 `ksu331 (uapi:5)` 无痛升级至 `v0.2.36-ksu332 (uapi:7)`。详见 [2026-12-24 进度报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-24-static-audit-hardening-and-apk-sync.md) |
 | **2026-12-19** | **One UI 9.0 (`S9180ZHS8GZK4`) 三门禁审计 + 硬重启卡死排查** | ① 定位硬重启连卡两次根因为 `sync_vibration_with_notification=1` + `MediaProvider` `external.db` 写锁阻塞 `NMS` 锁（非 KSU 故障）；② 实证 `Dirty Wrap` (`CVE-2026-145930`) 因 `# CONFIG_TLS is not set` 不可用；③ 解包官方 `GZK4` `boot.img` 证实 `GhostLock` (`43499`) 已修、`DirtyFrag` (`43284`)/`TimerRoot` (`98260`)/`1Root` (`99491`) 未修；④ `DirtyFrag v1.19 + diabl0w/KernelSU samsung-v2.2 (Enforcing)` 通过脱离实机静态/符号/BTF/主机审计（尚未本机实刷）；⑤ 勘误 `FZG1` 与 `GZK4` 均启用 `CONFIG_UH/RKP/KDP/KDP_CRED/KDP_NS=y`。详见 [2026-12-19 调研报告](https://github.com/deancyl/s9180-RootMyGalaxy-MemTonic/blob/main/docs/progress/2026-12-19-gzk4-audit-and-freeze-rca.md) |
 
@@ -49,7 +50,8 @@
 
 | 版本 | 日期 | 内嵌驱动 | 说明 |
 |---|---|---|---|
-| **v0.2.36-ksu332** | 2026-12-12 | KernelSU `v3.3.2 (32767 / UAPI v7)` | 推荐；原生热安装（`#3901`）、`init` mount namespace（`#4032`）、禁用 `ksud execve` hook（`#4048`） |
+| **v0.2.37-ksu332 (vc32)** | 2026-12-27 | KernelSU `v3.3.2 (32767 / UAPI v7)` | 推荐；非调试 Release（`48.69 MiB`，无 16KB 警告弹窗）、24 次独立进程重试 + 3s 冷却 + 周期预热、修复误报 `2.0.13` 更新、单行版本展示、PC `04-deploy-device.ps1` 加固 |
+| v0.2.36-ksu332 | 2026-12-12 | KernelSU `v3.3.2 (32767 / UAPI v7)` | 原生热安装（`#3901`）、`init` mount namespace（`#4032`）、禁用 `ksud execve` hook（`#4048`） |
 | v0.2.36-ksu331 | 2026-11 | KernelSU `v3.3.1 (32680)` | 历史变体 |
 | v0.2.36-ksu330 | 2026-11 | KernelSU `v3.3.0 (32601)` | 历史变体 |
 | v0.2.36-fzg1 | 2026-10 | KernelSU `v3.2.5 (32525)` | 原版基线 |
