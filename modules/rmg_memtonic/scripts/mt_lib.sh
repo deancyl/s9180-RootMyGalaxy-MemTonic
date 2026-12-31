@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.13)
-MT_VERSION="v2.0.13"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.14)
+MT_VERSION="v2.0.14"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -90,6 +90,8 @@ THERMAL_NOTIFY_TS=$RUN/thermal_notify.ts
 
 IDLE_SPIN_FLAG=$RUN/idle_spin.flag
 IDLE_GPS_FLAG=$RUN/idle_gps.flag
+ROLLBACK_NOTIFY_TS=$RUN/rollback_notify.ts
+IDLE_SPIN_NOTIFY_TS=$RUN/idle_spin_notify.ts
 
 SYNC_VIB_ORIG=$RUN/sync_vib.orig
 
@@ -158,6 +160,17 @@ alive() {
 
 pid_starttime() {
   [ -r "/proc/$1/stat" ] && awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$1/stat" 2>/dev/null
+}
+
+# v2.0.14: 纯 0-fork mksh starttime 读取（调用方读取 $_PSF_OUT，函数内隔离 set -- 防覆盖位置参数）
+pid_starttime_fast() {
+  _PSF_OUT=""
+  [ -r "/proc/$1/stat" ] || return 1
+  IFS= read -r _psf_line < "/proc/$1/stat" 2>/dev/null || return 1
+  _psf_after=${_psf_line##*) }
+  set -- $_psf_after
+  _PSF_OUT=${20}
+  [ -n "$_PSF_OUT" ]
 }
 
 write_pidfile_st() {
@@ -407,11 +420,22 @@ rollback_enabling_count() {
 }
 
 check_staged_rollback() {
-  _rb_cnt=$(rollback_enabling_count)
+  _rb_cnt=$1
+  case "$_rb_cnt" in ''|*[!0-9]*) _rb_cnt=$(rollback_enabling_count);; esac
   if [ "$_rb_cnt" -gt 0 ]; then
     logx W "warn=staged_rollback active_count=$_rb_cnt msg=检出待生效回滚会话_禁止软重启防丢Root"
     echo "rollback_count=$_rb_cnt ts=$(date '+%m-%d %H:%M:%S')" > "$RUN/reboot_suppressed.flag" 2>/dev/null
-    notify_alert rollback "MemTonic: 检出 $_rb_cnt 条staged rollback——严禁重启,避免丢Root"
+    _rb_now=0
+    IFS='. ' read -r _rb_now _ < /proc/uptime 2>/dev/null
+    case "$_rb_now" in ''|*[!0-9]*) _rb_now=$(date +%s);; esac
+    _rb_n_last=0
+    [ -r "$ROLLBACK_NOTIFY_TS" ] && IFS= read -r _rb_n_last < "$ROLLBACK_NOTIFY_TS" 2>/dev/null
+    case "$_rb_n_last" in ''|*[!0-9]*) _rb_n_last=0;; esac
+    [ "$_rb_now" -lt "$_rb_n_last" ] && _rb_n_last=0
+    if [ "$_rb_n_last" -eq 0 ] || [ $((_rb_now - _rb_n_last)) -ge 21600 ]; then
+      echo "$_rb_now" > "$ROLLBACK_NOTIFY_TS" 2>/dev/null
+      notify_alert rollback "MemTonic: 检出 $_rb_cnt 条staged rollback——严禁重启,避免丢Root"
+    fi
   else
     [ -f "$RUN/reboot_suppressed.flag" ] && rm -f "$RUN/reboot_suppressed.flag" 2>/dev/null
   fi
@@ -456,7 +480,7 @@ capture_incident() {
 }
 
 check_root_liveness() {
-  if [ "$(id -u 2>/dev/null)" != "0" ]; then
+  if [ "${USER_ID:-$(id -u 2>/dev/null)}" != "0" ]; then
     logx E "event=root_lost_exit msg=Root会话失效_安全清场退出"
     restore_all_on_exit; exit 0
   fi
@@ -671,26 +695,37 @@ classify_freeze_vacuum() {
   esac
 }
 
-# v2.0.11: 息屏高精度 GPS 活跃注册只读探测（单次 dumpsys location 实测 ~74ms，仅息屏>=5m执行）
+# v2.0.14: 修复 Android 16 / One UI 8.5 dumpsys location 解析（适配 listeners: 与 service: ProviderRequest[...WorkSource]）
 idle_gps_active_culprit() {
   _ig_lines=$(dumpsys location 2>/dev/null | awk '
-    /^    gps provider:/ { in_gps=1; next }
-    in_gps && /^    [a-z]+ provider:/ { in_gps=0 }
-    in_gps && /Active Registrations:/ { in_reg=1; next }
-    in_gps && in_reg && /^        [A-Za-z]/ { in_reg=0 }
+    /^    gps provider:/ { in_gps=1; in_reg=0; next }
+    in_gps && /^    [a-z]+ provider:/ { in_gps=0; in_reg=0 }
+    in_gps && /^  [A-Z]/ { in_gps=0; in_reg=0 }
+    in_gps && /^      service: ProviderRequest\[/ {
+      if ($0 !~ /ProviderRequest\[OFF\]/ && $0 !~ /Request\[PASSIVE/ && ($0 ~ /HIGH_ACCURACY/ || $0 ~ /@0,/ || $0 ~ /\+[0-9]s/ || $0 ~ /\+10s/ || $0 ~ /\+[0-9]+ms/)) {
+        if (match($0, /WorkSource\{[0-9]+ [a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+/)) {
+          ws = substr($0, RSTART, RLENGTH)
+          sub(/^WorkSource\{[0-9]+ /, "", ws)
+          intv = "HIGH"
+          if (match($0, /\+[0-9]+[a-z0-9]+/)) intv = substr($0, RSTART, RLENGTH)
+          else if ($0 ~ /@0/) intv = "@0"
+          svc_pkg = ws; svc_intv = intv
+        }
+      }
+      next
+    }
+    in_gps && (/^      listeners:/ || /Active Registrations:/) { in_reg=1; next }
+    in_gps && in_reg && /^      [^ ]/ { in_reg=0 }
     in_gps && in_reg && /Request\[/ {
-      if ($0 ~ /HIGH_ACCURACY/ || $0 ~ /\+[0-9]s/ || $0 ~ /\+10s/ || $0 ~ /\+[0-9]+ms/) {
-        pkg=""
-        intv="HIGH"
-        if (match($0, /\/[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+/)) {
-          pkg = substr($0, RSTART+1, RLENGTH-1)
-        }
-        if (match($0, /\+[0-9]+[a-z]+/)) {
-          intv = substr($0, RSTART, RLENGTH)
-        }
-        if (pkg != "") print pkg, intv
+      if ($0 !~ /Request\[PASSIVE/ && ($0 ~ /HIGH_ACCURACY/ || $0 ~ /@0 / || $0 ~ /\+[0-9]s/ || $0 ~ /\+10s/ || $0 ~ /\+[0-9]+ms/)) {
+        pkg=""; intv="HIGH"
+        if (match($0, /\/[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+/)) pkg = substr($0, RSTART+1, RLENGTH-1)
+        if (match($0, /\+[0-9]+[a-z0-9]+/)) intv = substr($0, RSTART, RLENGTH)
+        else if ($0 ~ /@0/) intv = "@0"
+        if (pkg != "") { print pkg, intv; found=1 }
       }
     }
+    END { if (!found && svc_pkg != "") print svc_pkg, svc_intv }
   ')
   [ -n "$_ig_lines" ] || return 0
   while read -r _ig_pkg _ig_intv; do
@@ -707,7 +742,8 @@ EOF
 }
 
 check_rollback_disarm() {
-  _rb_enabling=$(rollback_enabling_count)
+  _rb_enabling=$1
+  case "$_rb_enabling" in ''|*[!0-9]*) _rb_enabling=$(rollback_enabling_count);; esac
   [ "$_rb_enabling" -gt 0 ] || return 0
   [ ! -f "$RUN/rollback_disarm.enable" ] && { logx W "warn=rollback_disarm_dryrun active_enabling=$_rb_enabling msg=发现enabling回滚但disarm未开启"; return 0; }
   for _j in /data/rollback/*/rollback.json; do
@@ -809,20 +845,23 @@ collect_stats() {
 update_module_desc() {
   [ -f "$MODULE_PROP" ] || return 0
   _cs=$(collect_stats)
-  _state=NA; _pid=NA; _cam=0; _shield=0; _sc=0; _storm=0; _rogue=0; _rollback=0; _crash=0; _ssheap=NA; _avail=NA; _psis=NA; _psif=NA
+  _state=NA; _pid=NA; _cam=0; _shield=0; _sc=0; _storm=0; _rogue=0; _rollback=0; _crash=0; _ssheap=NA; _avail=NA; _psis=NA; _psif=NA; _ispin=0; _igps=0
   for kv in $_cs; do
     k=${kv%%=*}; v=${kv#*=}
     case "$k" in
       state) _state=$v;; pid) _pid=$v;; cam) _cam=$v;; shield) _shield=$v;; sc) _sc=$v;; storm) _storm=$v;;
       rogue) _rogue=$v;; rollback) _rollback=$v;; crash) _crash=$v;;
       ssheap) _ssheap=$v;; avail_kb) _avail=$v;; psi_s10) _psis=$v;; psi_f10) _psif=$v;;
+      idle_spin_alert) _ispin=$v;; idle_gps_alert) _igps=$v;;
     esac
   done
   _avgb=$(( ${_avail:-0} / 1024 )) 2>/dev/null || _avgb=NA
   case "$_ssheap" in ''|*[!0-9]*) _ssheap_str="待采集";; *) _ssheap_str="$(( _ssheap / 1024 ))MB";; esac
   _sw=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print (t-f)/1024}' /proc/meminfo 2>/dev/null)
   _swi=${_sw%%.*}; case "$_swi" in ''|*[!0-9]*) _swi=NA;; esac
-  _nd="description=RMG MemTonic 内存守护 ($MT_VERSION)｜守护:${_state}(pid ${_pid})｜⚡本日志周期:相机${_cam}·护盾${_shield}·截屏${_sc}·风暴${_storm}·熔断${_rogue}·回滚${_rollback}·崩溃${_crash}｜可用${_avgb}MB·swap${_swi}MB·PSI ${_psis}/${_psif}·SS堆:${_ssheap_str}｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数"
+  _idle_tag=""
+  if [ "$_ispin" = "1" ] || [ "$_igps" = "1" ]; then _idle_tag="·息屏告警"; fi
+  _nd="description=RMG MemTonic 内存守护 ($MT_VERSION)｜守护:${_state}(pid ${_pid})｜⚡本日志周期:相机${_cam}·护盾${_shield}·截屏${_sc}·风暴${_storm}·熔断${_rogue}·回滚${_rollback}·崩溃${_crash}${_idle_tag}｜可用${_avgb}MB·swap${_swi}MB·PSI ${_psis}/${_psif}·SS堆:${_ssheap_str}｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数"
   if [ -x /data/adb/ksud ]; then
     KSU_MODULE=rmg_memtonic /data/adb/ksud module config set --temp override.description "${_nd#description=}" >/dev/null 2>&1 && return 0
   fi

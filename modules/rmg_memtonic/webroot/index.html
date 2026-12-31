@@ -227,6 +227,7 @@
     <div class="foldhint">开关状态、风险提示与模块边界 <button type="button" class="ib" data-info="constraints">i</button></div>
     <div class="kvrow"><span class="k">蓝牙链路与能耗</span><b id="st_bt_health" class="mono">--</b></div>
     <div class="kvrow"><span class="k">媒体库健康状态</span><b id="st_media_health" class="mono">--</b></div>
+    <div class="kvrow"><span class="k">内核运行与老化状态</span><b id="st_kernel_aging" class="mono">--</b></div>
     <div class="kvrow"><span class="k">未完成的更新回滚</span><b id="st_rollback" class="mono">--</b></div>
     <div class="kvrow"><span class="k">系统异常记录（累计 / 最近）</span><b id="st_hal" class="mono" style="font-size:12px">--</b></div>
     <div class="kvrow"><span class="k">关于重启</span><span class="t" style="max-width:64%;text-align:right;line-height:1.35">只能由你手动决定；先确认没有未完成的更新回滚</span></div>
@@ -437,7 +438,7 @@
     heap: {t:'系统核心内存', b:'指 system_server 的 Java 堆占用（MB）。\n采用零 Binder 流式读取 /proc/pid/smaps 中 4 类 Dalvik 匿名堆段。\n阈值：440 预警（安全手动软重启窗口建议）、470 告警、496 OOM 线。\n刻度条按 496MB 归一化。'},
     crisis: {t:'保护与状态细节（技术口径）', b:'全域相机护航 = 0-fork 硬件 ticks 探测，provider 提权至 prio0，息屏立即自动收尾还原 prio4；\n只读温控过热护航 = 0-fork 监测电池温度(>=42.0°C)与三星 SIOP 限流，自动避让息屏压实并捕获最高耗电进程(不杀进程/不绕过温控)；\nUFS 闪存护航 (RAM Plus) = 保留 12GB 纯内存 zram 压缩池与已有冷页读回，仅将 /sys/block/zram0/writeback_limit 置 0 阻断 PerProcessNandswap 对 WriteBooster 的高频随机 4KB 回写，stop/卸载自动还原原厂配额；\n高通 PerfHAL 自愈 = 独立每 5 分钟增量检测 Perflock 池耗尽并打标，锁屏 5 秒内自动无感平滑重建（2h 冷却）；\nWi-Fi 诊断日志静音 = 默认通过 stop vendor.cnss_diag 停用独立调试日志写入服务，保留 cnss-daemon 通信，stop/卸载自动 start 复原；\nCFS 前后台权重 = 保留三星原厂前台动态提权（20480），仅下调后台权重（background=256 / sys-bg=512），零轮询、不碰 uclamp，stop/卸载自动还原原厂 1024；\n极端应急护盾 (FR-9) = 默认关闭以顺应三星 /top-app + /sf 官方调度，可在「更多操作」按需开启（mem PSI ≥35% 或 cpu PSI ≥60% 才介入）；\n无障碍自愈备份 = 每小时备份 enabled_accessibility_services，软重启后 15s 自动自愈。'},
     counts: {t:'保护记录怎么读', b:'「本周期事件」指本日志周期内 8 类保护动作的累计次数；日志超过 512KB 自动截断后从零重新计数（v1.13.0 起由 256KB 上调）。\n「已触发」表示这一类真的动过；「待命中」表示条件没满足、没做任何调整。下面「每一类具体管什么」保留原始口径与触发条件，供排查用。'},
-    constraints: {t:'运行状态与限制', b:'蓝牙链路与能耗 = 只读统计当前已连接 ACL/LE 设备数与 com.android.bluetooth 累计 CPU 时长，便于识别高耗蓝牙链路；蓝牙及穿戴伴侣已在后台通用白名单中静默保护。\n媒体库健康状态 = 只读展示 MediaProvider external.db 体积与最近全盘扫描耗时；若 DB >=60MB 或扫描 >=30s 建议排查异常目录。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
+    constraints: {t:'运行状态与限制', b:'蓝牙链路与能耗 = 只读统计当前已连接 ACL/LE 设备数与 com.android.bluetooth 累计 CPU 时长，便于识别高耗蓝牙链路；蓝牙及穿戴伴侣已在后台通用白名单中静默保护。\n媒体库健康状态 = 只读展示 MediaProvider external.db 体积与最近全盘扫描耗时；若 DB >=60MB 或扫描 >=30s 建议排查异常目录。\n内核运行与老化状态 = 仅在打开本面板时按需只读采集开机时长与（>=3天时）binder outstanding_txns 异常计数，零后台轮询；当无未完成回滚且满足老化条件时仅给只读冷重启窗口建议。\n未完成的更新回滚 = staged rollback（state=enabling），数量大于 0 时严禁重启。\n系统异常记录 = HAL tombstone，来自 dropbox 的历史崩溃档案，多数非致命。\n模块只做只读观测与逐线程优先级调度，不发起重启、拆回滚或停止应用。'},
     rollback: {t:'什么是未完成的更新回滚', b:'staged rollback 是系统已下载、等待重启生效的更新回滚会话（state=enabling）。\n此时重启可能触发完整重启并丢失临时 root，因此面板显示「禁止重启」，并抑制自动重启建议。模块绝不代执行任何重启，请先手动核查回滚状态。'},
     snap: {t:'最近记录', b:'内存异常记录（blackbox）与系统重启记录（incident）来自模块 run/ 目录的快照文件。\n这里只显示解析后的时间、类型与原因；原始文件名、key=value 日志收在首屏「查看原始诊断数据」里。文件位于 /data/adb/modules/rmg_memtonic/run/。'},
     ops: {t:'三个操作的区别', b:'开启保护：保护没在跑时拉起 2 个核心守护进程并做一次内存整理。\n暂停保护：全部退出、还原所有优先级调整，之后不再护航。\n重新启动保护：先停后拉，约 5-10 秒无护航，用于保护异常时自愈。\n三者都会弹确认框；24h A/B 基线期内重启守护会污染基线，非必要不要用。'},
@@ -449,7 +450,8 @@
     'btn-zram-wbl': {t:'UFS 闪存护航 (RAM Plus 回写限流)', b:'实机监测显示三星 8GB RAM Plus 默认日配额高达 ~50GB/天，11.5 天仅维持 671MB 闪存冷页却产生 230GB 随机 4KB 回写，且 PerProcessNandswap 会反复激活 UFS WriteBooster 加速颗粒磨损。\n本开关不改系统分区、不动 zram 容量与压缩算法（12GB 纯内存 zram 压缩池与已有冷页读回 100% 正常工作），仅运行时将 /sys/block/zram0/writeback_limit 置 0 暂停闪存冲刷，并每小时防跨日重填。\n点击可随时一键恢复原厂配额（持久化在 run/zram_wbl.keep），暂停保护或卸载模块也会自动复原。'},
     'btn-sync-vib': {t:'通知同步震动防死锁 (sync_vibration_with_notification)', b:'三星 One UI 默认开启「通知震动与声音同步」时，每条通知都会让 system_server 主线程持有 NMS 全局锁并同步调用 MediaProvider 解析提示音波形；一旦 MediaProvider 正忙于全盘扫描或数据库写锁，就会直接拖死 system_server 触发 Watchdog 卡死。\n将其置 0 仅关闭“震动随铃声节奏同步”，正常通知震动与响铃 100% 不受影响。模块仅在您主动点击切 0 时备份原值，不会覆盖您原本已手动关闭的设置。'},
     'alert-thermal': {t:'机身温控过热护航', b:'检测到电池温度 >=42.0°C 或三星 SIOP 已激活热限流。模块已自动跳过息屏内存压实防蓄热，并抓拍当前最高 CPU 占用进程。\n模块绝不会强杀应用或绕过三星充电保护；若充电变慢或充不进，请先关闭提示的高耗应用并降温至 38°C 以下。'},
-    'alert-idle-spin': {t:'息屏后台空转与冻结真空', b:'息屏连续 >=10 分钟检出非前台（oom_score_adj > 200）、未冻结的后台进程持续占用单核 CPU >=15%。这类低温空转不会触发温控告警，却是常见待机掉电元凶。\n若定性为「系统外衣冻结真空 (sys_exempt)」，说明该应用预装在 /product 或 /system_ext 且被 NoActive 默认豁免；可按需将其加入 NoActive 的 MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet) 实现冻结+推送解冻闭环。\n本模块只做只读记录与展示，绝不强杀或越界冻结。'},
+    'alert-idle-spin': {t:'息屏后台空转与冻结真空', b:'息屏连续 >=10 分钟检出非前台（oom_score_adj > 200）、未冻结的后台进程持续占用单核 CPU >=15%。这类低温空转不会触发温控告警，却是常见待机掉电元凶。\n若定性为「系统外衣冻结真空 (sys_exempt)」，说明该应用预装在 /product 或 /system_ext 且被 NoActive 默认豁免；可按需将其加入 NoActive 的 MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet) 实现冻结+推送解冻闭环。\n若定性为「已在 NoActive 白名单 (user_whitelisted)」，可在确认不依赖其车钥匙 (PAAK)/穿戴常驻连接后，于 NoActive 应用内白名单 (FreezerConfig.json whiteUidSet) 移出。\n本模块只做只读记录与展示，绝不强杀或越界冻结。'},
+    'alert-kernel-aging': {t:'内核长运行老化提示（只读）', b:'仅在您打开 WebUI 刷新时按需只读检查开机时长与（运行 >=3 天时）dmesg 中的 binder Unexpected outstanding_txns 负值计数，零后台轮询。\n当无未完成回滚（rollback=0）且连续运行 >=4 天，或 >=3 天伴随明显 binder 下溢（>=500 次且最小 <=-1000）时，建议择机手动冷重启以清理内核态老化与 kswapd 抖动；本模块绝不代执行重启。'},
     'alert-idle-gps': {t:'息屏高频 GPS 定位告警', b:'息屏连续 >=10 分钟检出后台应用持续持有 HIGH_ACCURACY 或高频 GPS 注册。这不仅会持续唤醒 GPS 芯片耗电，还会连锁唤醒其他应用的 PASSIVE（被动）位置监听器。\n建议在系统设置中将该应用的定位权限改为「仅使用期间允许」；本模块只做只读告警，绝不修改权限或强杀应用。'},
     'btn-perfhal': {t:'平滑重建 PerfHAL 请求池', b:'高通 perf-hal-2-3 长期运行后可能出现 Perflock 请求池耗尽，导致系统提频失效。\n默认在锁屏后 5 秒内自动无感重建；若当前连续亮屏暂不便锁屏，可点此手动触发一次 stop/start perf-hal-2-3。拍照、录像或通话期间请勿手动点击。'},
     'alert-perfhal': {t:'PerfHAL 请求池已耗尽', b:'高通 ANDR-PERF-MPCTL 持续报 Perflock Submit request limit reached，三星与系统交互提频均已失效。\n按电源键锁屏 5～10 秒即可触发自动无感重建；若暂不便锁屏，也可展开「更多操作」点击「平滑重建 PerfHAL 请求池」。'},
@@ -924,7 +926,7 @@
       // P0: 新增状态/危机链/rollback 数据全部并入本次 exec（不增加 exec 次数，省电约束）
       var stateCmd =
         '; echo ---; echo ver=$(grep -m1 ^version= ' + BASE + '/module.prop | cut -d= -f2) vc=$(grep -m1 ^versionCode= ' + BASE + '/module.prop | cut -d= -f2); '
-        + 'for pf in memtonic.pid fluencyshield.pid; do p=$(cat ' + BASE + '/run/$pf 2>/dev/null); p=${p%%:*}; k=${pf%.pid}; [ -n "$p" ] && [ -d /proc/$p ] && echo g_$k=alive || echo g_$k=dead; done; '
+        + 'for _gp in memtonic:memtonic.pid:memtonic.sh fluencyshield:fluencyshield.pid:fluency_shield.sh; do _gk=${_gp%%:*}; _gr=${_gp#*:}; _gpf=${_gr%%:*}; _gpat=${_gr#*:}; _graw=$(cat ' + BASE + '/run/$_gpf 2>/dev/null); _gp0=${_graw%%:*}; _gok=0; if [ -n "$_gp0" ] && [ -d /proc/$_gp0 ] && grep -q "$_gpat" /proc/$_gp0/cmdline 2>/dev/null; then case "$_graw" in *:*) _gst=${_graw#*:}; _gcst=$(awk \'{sub(/^[0-9]+ \\(.*\\) /,""); print $20}\' /proc/$_gp0/stat 2>/dev/null); [ -n "$_gst" ] && [ "$_gcst" = "$_gst" ] && _gok=1 ;; *) _gok=1 ;; esac; fi; [ "$_gok" -eq 1 ] && echo g_$_gk=alive || echo g_$_gk=dead; done; '
         + 'echo root=$(id -u); '
         + '_sl=' + BASE + '/run/memtonic.log; _st=$(awk "/event=start_rejected/{a++} /event=root_lost_exit/{b++} /(advise|suggest)=soft_reboot/{d++} END{print a+0,b+0,d+0}" "$_sl" 2>/dev/null); set -- $_st; _r1=${1:-0}; _r2=${2:-0}; _r4=${3:-0}; echo ex_rejected=$_r1; echo ex_rootlost=$_r2; '
         + 'echo ---; echo advise_cnt=$_r4; '
@@ -944,7 +946,10 @@
         + '_msms=NA; _mlog=$(ls -t /data/user/0/com.google.android.providers.media.module/app_logs/* 2>/dev/null | head -n 2); '
         + 'if [ -n "$_mlog" ]; then _msline=$(grep -h "Scanned external_primary" $_mlog 2>/dev/null | tail -n 1); '
         + '_msms=$(printf "%s" "$_msline" | sed -n "s/.*in \\([0-9][0-9]*\\)ms.*/\\1/p"); fi; '
-        + 'echo media_db_kb=${_mdkb:-NA}; echo media_scan_ms=${_msms:-NA}';
+        + 'echo media_db_kb=${_mdkb:-NA}; echo media_scan_ms=${_msms:-NA}; '
+        + '_up_s=0; IFS=". " read -r _up_s _ < /proc/uptime 2>/dev/null; case "$_up_s" in ""|*[!0-9]*) _up_s=0;; esac; '
+        + '_bot_c=0; _bot_m=0; if [ "$_up_s" -ge 259200 ]; then _bot=$(dmesg 2>/dev/null | awk \'/Unexpected outstanding_txns/{c++; if(match($0,/-[0-9]+/)){v=substr($0,RSTART,RLENGTH)+0; if(!h||v<m){m=v;h=1}}} END{print c+0, m+0}\'); _bot_c=${_bot%% *}; _bot_m=${_bot#* }; fi; '
+        + 'echo uptime_sec=$_up_s; echo binder_ot_cnt=${_bot_c:-0}; echo binder_ot_min=${_bot_m:-0}';
       // UI-R3: 每个 flag 附带 mtime（stat -c %Y），前端据此判断时效——11-06 的
       // boot_context.flag 一直存在，旧实现「存在即告警」会让历史提示永久挂在首屏。
       var snapCmd = 'ls -t ' + BASE + '/run/blackbox-*.log 2>/dev/null | head -5; echo ---; for f in $(ls -t ' + BASE + '/run/incident-*.log 2>/dev/null | head -5); do echo "${f##*/} | $(head -n 1 $f 2>/dev/null)"; done; '
@@ -1012,6 +1017,19 @@
           mdEl.innerHTML = '<span class="badge ' + mdCls + '">DB ' + mdMb + 'MB' + scanStr + '</span>';
         }
       }
+      var kaEl = document.getElementById('st_kernel_aging');
+      var upSec = int0(rb.uptime_sec), otCnt = int0(rb.binder_ot_cnt), otMin = parseInt(rb.binder_ot_min, 10);
+      if (isNaN(otMin)) otMin = 0;
+      var agingTrigger = (upSec >= 345600) || (upSec >= 259200 && otCnt >= 500 && otMin <= -1000);
+      if (kaEl){
+        if (upSec <= 0){
+          kaEl.textContent = '--';
+        } else {
+          var upDays = (upSec / 86400).toFixed(1);
+          var otTxt = upSec >= 259200 ? (' · binder下溢 ' + otCnt + '次' + (otMin < 0 ? '(min ' + otMin + ')' : '')) : '';
+          kaEl.innerHTML = '<span class="badge ' + (agingTrigger ? 'b-warn' : 'b-ok') + '">运行 ' + upDays + '天' + otTxt + '</span>';
+        }
+      }
       set('st_rollback', rb.rb_enabling === undefined || rb.rb_enabling === '' ? '--' : rb.rb_enabling);
       set('st_hal', fmtHal(rb.hal_total, rb.hal_latest).text);   // P2: HAL tombstone 累计/最近
       renderSafety(rb.rb_enabling);
@@ -1056,6 +1074,8 @@
           ? '若未在使用该伴侣/服务，建议检查其后台常驻开关或退出后观察'
           : (sVac === 'sys_exempt' || sVac === 'sys_app')
           ? '可按需加入 NoActive MasterConfig.json (userAppSet) 与 AdvanceConfig.json (fcmAppSet)'
+          : (sVac === 'user_whitelisted')
+          ? '若不依赖其车钥匙 (PAAK) 或穿戴设备常驻连接，可在 NoActive 应用内白名单 (FreezerConfig.json whiteUidSet) 移出'
           : '检查该应用后台同步/日志设置，或核对冻结策略';
         alerts.push({level:'warn', icon:'🔋', title:(isFgs ? '息屏前台服务高耗告警（' : '息屏后台空转告警（') + escapeHtml(skv.pkg || '未知') + ' · CPU ' + escapeHtml(skv.cpu || '?') + '%）',
           desc:'（' + agoText(ispinAge) + '）持续未冻结空转（连续 ' + escapeHtml(skv.streak || '2') + ' 轮息屏采样）· 定性：' + sVacLabel + '。',
@@ -1100,6 +1120,12 @@
       if (rsswarn && isFresh(rssAge, STALE_SEC)) alerts.push({level:'info', icon:'📊', title:'系统占用持续上涨',
         desc:'（' + agoText(rssAge) + '）这块内存不受清理机制管，先观察。', action:'暂时不用处理', info:'alert-rss', raw:rsswarn});
       else _stale('RSS 膨胀', rsswarn, rssAge);
+      if (agingTrigger && int0(rb.rb_enabling) === 0){
+        var upD = (upSec / 86400).toFixed(1);
+        alerts.push({level:'info', icon:'🕒', title:'内核已连续运行 ' + upD + ' 天（可择机冷重启窗口）',
+          desc:'当前无未完成回滚（rollback=0）；' + (otCnt > 0 ? ('检出 binder 下溢 ' + otCnt + ' 次（min=' + otMin + '），') : '') + '长运行易累积内核态老化与 kswapd 抖动。',
+          action:'此为只读建议（模块绝不代重启），您可按需择机手动冷重启并重新激活临时 Root', info:'alert-kernel-aging', raw:''});
+      }
       if (suppr && isFresh(supprAge, STALE_SEC)) alerts.push({level:'warn', icon:'🔒', title:'重启建议已被按住',
         desc:'（' + agoText(supprAge) + '）有未完成的更新回滚，现在重启可能丢失临时权限。', action:'先确认回滚状态', info:'alert-suppressed', raw:suppr});
       else _stale('重启抑制', suppr, supprAge);

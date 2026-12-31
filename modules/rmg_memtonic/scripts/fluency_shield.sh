@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# fluency_shield.sh —— RMG MemTonic v2.0.13 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
+# fluency_shield.sh —— RMG MemTonic v2.0.14 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
 #
-# v2.0.5 精准纠偏：
-# 1. 保持息屏自动收尾 camera_guard_off（P0）与息屏 5 秒内 PerfHAL 无感秒修（冷却收敛至 2h）；
-# 2. 修复连拍截屏重复记录 screenshot_sentinel_on 导致计数虚高的瑕疵（避让窗口内仅顺延 30s）；
-# 3. FR-9 前台护盾维持默认关闭的极高阈值应急开关（mem PSI >= 35% 或 cpu PSI >= 60%），顺应三星官方调度。
+# v2.0.14 极速省电重构：
+# 1. 热循环淘汰 alive_pidfile 的 grep+awk 双 fork，改为 0-fork /proc/$_main_pid 检查 + 60s 0-fork pid_starttime_fast 校验；
+# 2. 息屏空闲休眠由 25s 拉长至 60s（sleep 5 + sleep 55），仍保持锁屏 5s 内秒修 PerfHAL 与相机自动收尾；
+# 3. 相机护航改为 2-tick 防抖（_delta >= 10 连续 2 轮），过滤人脸解锁瞬态尖峰并移除 camera_guard_off 的高频 update_module_desc。
 
 _fs_self_dir=${0%/*}
 [ "$_fs_self_dir" = "$0" ] && _fs_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -20,10 +20,19 @@ logx E "event=fluency_shield_start ver=$MT_VERSION msg=UniversalCameraGuard+FR-9
 is_boosting=0
 shield_cooldown_until=0   # 护盾冷却截止时间戳（单调秒）
 cam_state=0               # 0=相机空闲, 1=相机激活
+_cam_active_rounds=0
 _cam_idle_rounds=0
 _last_cam_ticks=0
 _cam_prov_pid=""
 _tick_ts=0
+
+# v2.0.14: 启动缓存主守护 pid:starttime，热循环全 0-fork 存活检查
+_main_raw=""
+[ -r "$PIDF" ] && IFS= read -r _main_raw < "$PIDF" 2>/dev/null
+_main_pid=${_main_raw%%:*}
+_main_st=""
+case "$_main_raw" in *:*) _main_st=${_main_raw#*:};; esac
+_last_alive_chk=0
 
 # FR-S: 截屏目录初始化
 sc_dir=""
@@ -42,9 +51,24 @@ rm -f "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" 2
 
 while true; do
   sleep 5
-  main_daemon_alive || break
   IFS='. ' read -r _tick_ts _ < /proc/uptime 2>/dev/null
   case "$_tick_ts" in ''|*[!0-9]*) _tick_ts=$(date +%s);; esac
+
+  # v2.0.14: 0-fork 主守护存活校验（每轮仅判 /proc/$_main_pid，每 60s 0-fork 校验 starttime）
+  if [ -z "$_main_pid" ]; then
+    [ -r "$PIDF" ] && IFS= read -r _main_raw < "$PIDF" 2>/dev/null
+    _main_pid=${_main_raw%%:*}
+    case "$_main_raw" in *:*) _main_st=${_main_raw#*:};; *) _main_st="";; esac
+  fi
+  [ -n "$_main_pid" ] && [ -d "/proc/$_main_pid" ] || break
+  if [ $((_tick_ts - _last_alive_chk)) -ge 60 ]; then
+    _last_alive_chk=$_tick_ts
+    if [ -n "$_main_st" ]; then
+      pid_starttime_fast "$_main_pid" && [ "$_PSF_OUT" = "$_main_st" ] || break
+    else
+      main_daemon_alive || break
+    fi
+  fi
 
   # 息屏判定（0-fork 优先读取背光面板亮度）
   _idle_screen=0
@@ -53,13 +77,15 @@ while true; do
   fi
 
   # v2.0.4 P0 修复：息屏瞬间自动收尾未退出的相机护航，杜绝 camera_active.flag 滞留数小时
-  if [ "$_idle_screen" -eq 1 ] && [ "$cam_state" -eq 1 ]; then
-    cam_state=0
-    _cam_idle_rounds=0
-    rm -f "$CAMERA_ACTIVE_FLAG" 2>/dev/null
-    [ -n "$_cam_prov_pid" ] && [ -d "/proc/$_cam_prov_pid" ] && ionice -c 2 -n 4 -p "$_cam_prov_pid" 2>/dev/null
-    logx A "act=camera_guard_off pid=${_cam_prov_pid:-NA} reason=screen_off msg=息屏自动收尾_provider还原至prio4"
-    update_module_desc
+  if [ "$_idle_screen" -eq 1 ]; then
+    _cam_active_rounds=0
+    if [ "$cam_state" -eq 1 ]; then
+      cam_state=0
+      _cam_idle_rounds=0
+      rm -f "$CAMERA_ACTIVE_FLAG" 2>/dev/null
+      [ -n "$_cam_prov_pid" ] && [ -d "/proc/$_cam_prov_pid" ] && ionice -c 2 -n 4 -p "$_cam_prov_pid" 2>/dev/null
+      logx A "act=camera_guard_off pid=${_cam_prov_pid:-NA} reason=screen_off msg=息屏自动收尾_provider还原至prio4"
+    fi
   fi
 
   # v2.0.4 P1 特性：息屏 5 秒内接管 perfhal_pending.flag，确认稳定息屏且非通话后平滑清池
@@ -70,9 +96,9 @@ while true; do
     fi
   fi
 
-  # 息屏深度短路休眠（0 fork、跳过后续全部检测，彻底切断息屏无效轮询）
+  # v2.0.14: 息屏深度短路休眠（0 fork，总节拍 5+55=60s，彻底切断息屏无效轮询）
   if [ "$_idle_screen" -eq 1 ] && [ "$cam_state" -eq 0 ] && [ "$is_boosting" -eq 0 ] && [ ! -f "$SCREENSHOT_ACTIVE_FLAG" ]; then
-    sleep 20
+    sleep 55
     continue
   fi
 
@@ -101,15 +127,20 @@ while true; do
       fi
     fi
 
-    if [ "$_delta" -ge 3 ]; then
+    if [ "$_delta" -ge 10 ]; then
       _cam_idle_rounds=0
       if [ "$cam_state" -eq 0 ]; then
-        cam_state=1
-        touch "$CAMERA_ACTIVE_FLAG" 2>/dev/null
-        ionice -c 2 -n 0 -p "$_cam_prov_pid" 2>/dev/null
-        logx A "act=camera_guard_on pid=$_cam_prov_pid delta=$_delta msg=全域相机激活_provider提权至prio0"
+        _cam_active_rounds=$(( ${_cam_active_rounds:-0} + 1 ))
+        if [ "$_cam_active_rounds" -ge 2 ]; then
+          cam_state=1
+          _cam_active_rounds=0
+          touch "$CAMERA_ACTIVE_FLAG" 2>/dev/null
+          ionice -c 2 -n 0 -p "$_cam_prov_pid" 2>/dev/null
+          logx A "act=camera_guard_on pid=$_cam_prov_pid delta=$_delta msg=全域相机激活_provider提权至prio0"
+        fi
       fi
     else
+      _cam_active_rounds=0
       if [ "$cam_state" -eq 1 ]; then
         _cam_idle_rounds=$(( ${_cam_idle_rounds:-0} + 1 ))
         if [ "$_cam_idle_rounds" -ge 3 ]; then
@@ -118,7 +149,6 @@ while true; do
           rm -f "$CAMERA_ACTIVE_FLAG" 2>/dev/null
           ionice -c 2 -n 4 -p "$_cam_prov_pid" 2>/dev/null
           logx A "act=camera_guard_off pid=$_cam_prov_pid msg=全域相机退出_provider还原至prio4"
-          update_module_desc
         fi
       fi
     fi

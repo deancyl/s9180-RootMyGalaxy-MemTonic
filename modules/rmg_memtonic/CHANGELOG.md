@@ -1,3 +1,16 @@
+## [v2.0.14] - 2026-12-31 (versionCode=84, vc84)
+
+### 白话速览
+- 彻底根治了模块自身后台偷偷吃掉 ~2% 单核 CPU 的隐蔽开销（预计自耗 CPU 与 fork 骤降 90%+），修好了 Android 16 下息屏偷开 GPS 抓不到的解析 Bug，并在 WebUI 里加上了零后台耗电的“系统长运行老化提示”和更清晰的白名单空转治理指引。
+
+### 技术细节
+- **P0-1 `perfhal_sentinel` 根治 29 MiB 环形缓冲区全盘重扫（`memtonic.sh`）**：扫描前捕获 `_ph_scan_ts`，无论是否命中 Perflock 耗尽均推进 `$PERFHAL_TS_FILE`；息屏完全跳过 `logcat`（仅保留 0-fork `$PERFHAL_PENDING_FLAG` 触发息屏重建）；亮屏巡检由 `300s` 拉长至 `600s`（实机基准单次扫描 `12.0s → ~2.3s`，预计减负 ~94%）。
+- **P0-2 `fluency_shield.sh` 全 0-fork 热循环与相机 2-tick 防抖（`mt_lib.sh` / `fluency_shield.sh`）**：新增 0-fork `pid_starttime_fast()`（花括号 `${20}` 解析 `/proc/$pid/stat`）；热循环改为 `[ -d "/proc/$_main_pid" ]` + 每 60s 0-fork `starttime` 校验；息屏休眠 `25s → 60s`（`sleep 5 + sleep 55`）；相机护航改为 `_delta >= 10` 连续 2 轮激活以过滤人脸解锁瞬态尖峰（原 84.2% 为 ≤20s 误触发），移除 `camera_guard_off` 的 `update_module_desc()`。
+- **P0-3 修复 Android 16 `idle_gps_active_culprit()` 解析失效（`mt_lib.sh`）**：适配 Android 16 / One UI 8.5 `dumpsys location` 的 `      listeners:` 与 `      service: ProviderRequest[...WorkSource]` 结构（兼容旧 `Active Registrations:` 并排除 `PASSIVE`），实机 Toybox `awk` 4/4 用例通过。
+- **P1-1 主守护息屏门控、去重与 0-fork 权限自检（`memtonic.sh` / `mt_lib.sh`）**：`check_root_liveness` 改 0-fork `${USER_ID:-$(id -u)}`；息屏 `ss_heap_probe` 与 `rollback` 检测拉伸至 2h；单轮 `dumpsys rollback` 去重并新增 6h 通知冷却 `$RUN/rollback_notify.ts`（仅 `boot_id` 变化清零）；`idle_drain_sentinel` GPS 巡检节流至 15m、懒查 `in_voice_call` 并缓存 `classify_freeze_vacuum`。
+- **P1-2 白名单空转可见性与刷屏限流（`memtonic.sh` / `mt_lib.sh` / `webroot/index.html`）**：`warn=idle_cpu_spin` 日志按 30m/pkg 限流（保持 `idle_spin.flag` 实时刷新）；持续 `streak >= 4`（≥20m）增加 12h 冷却通知 `$RUN/idle_spin_notify.ts`；`update_module_desc()` 0-fork 追加 `·息屏告警`；WebUI 补齐 `user_whitelisted` 对应 NoActive `FreezerConfig.json (whiteUidSet)` 指引（附 PAAK/穿戴安全提示）。
+- **P1-3 / P2-1 按需内核老化窗口提示与 WebUI `pid:starttime` 校验（`webroot/index.html` / `action.sh`）**：严格按需在 WebUI `parts[13]` 追加 `uptime_sec`/`binder_ot_cnt`/`binder_ot_min`（`uptime >= 3d` 才执行 80ms `dmesg`，零后台轮询），无未完成回滚且满足老化阈值时展示只读冷重启窗口提示；升级 WebUI 双守护存活检测为 `cmdline + starttime` 全校验。
+
 ## [v2.0.13] - 2026-12-24 (versionCode=83, vc83)
 
 ### 白话速览

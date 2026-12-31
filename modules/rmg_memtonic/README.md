@@ -1,8 +1,10 @@
 # RMG MemTonic —— SM-S9180 内存与异常守护模块
 
-- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.13 (vc83) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
+- 模块 ID：`rmg_memtonic` ｜ 版本：v2.0.14 (vc84) ｜ 适用：Galaxy S23 Ultra（SM-S9180，dm3q）KernelSU 临时 Root（late-load）方案（其他高通骁龙三星机型理论可用但不保证稳定性与效果）
 
 ## 版本历史
+
+- **v2.0.14 (vc84)（2026-12-31）**：基于 7.2 天实机全量日志与 CPU 画像的**自耗 CPU 根治（-90%+）与哨兵精修**。① **根治 `perfhal_sentinel` 空闲全盘重扫 29 MiB logcat 环形缓冲区**：无论是否命中均推进 `perfhal_log_ts.txt` 游标，息屏完全跳过 `logcat`（仅保留 0-fork 待重建检查），亮屏巡检拉长至 600s；② **`fluency_shield.sh` 全 0-fork 热循环与相机 2-tick 防抖**：新增 0-fork `pid_starttime_fast()` 替代每 5s/25s 的 `grep+awk` 双 fork，息屏休眠拉长至 60s（`sleep 5 + sleep 55`），相机护航改为 `_delta >= 10` 连续 2 轮触发以过滤人脸解锁瞬态尖峰，并移除 `camera_guard_off` 的高频 `update_module_desc()`；③ **修复 Android 16 / One UI 8.5 `idle_gps_active_culprit()` 解析失效**：适配 `listeners:` 与 `service: ProviderRequest[...WorkSource]` 格式，同时将息屏 GPS 巡检节流至 15 分钟、懒查 `in_voice_call`、缓存冻结真空定性、空转日志 30m 限流并增加 12h 冷却持续空转通知与卡片 `·息屏告警` 标记；④ **主守护息屏门控与去重**：`check_root_liveness` 改 0-fork `$USER_ID`，息屏 `ss_heap_probe`/`rollback` 拉伸至 2h，合并双 `dumpsys rollback` 为单次并加 6h 通知节流；⑤ **WebUI 与 `action.sh` 升级**：WebUI 守护校验升级为 `pid:starttime`，新增零后台开销的按需内核运行与 binder 老化只读窗口提示（严格保持 14 分段契约）。
 
 - **v2.0.13 (vc83)（2026-12-24）**：基于真机只读取证的**P0/P1 安全与稳定性加固**。① **根治 `scan_extreme_rogue()` 动态 `eval` 泄漏**：改用 `rogue_snap.tsv`/`rogue_track.tsv` 双快照替代 `_ticks_${pid}` 变量（消除运行 2d12h 后多占 ~11.8 MB `VmData`）；② **全链路 `pid:starttime` 校验**：新增 `write_pidfile_st()`/`alive_pidfile()` 覆盖 `memtonic.pid` 与 `fluencyshield.pid`，防 PID 复用误杀/误判；③ **根治 `pkill -f` 子串误杀与 Toybox 兼容**：采用 `ps -A` 单次粗筛 + `tr '\0' '\n'` 精确校验 `argv[0]/argv[1]`（规避 Toybox `awk` 不支持 `RS="\0"`，实机 `stop` 降至 `580 ms`）；④ **`maintenance()` 超时与锁 `trap`**：`compact_memory` 加 `timeout -k 3 15` 并在子 shell 内通过 `trap` 确保释放 `compact.lock`；⑤ **`capture_incident()` 限流与 `rollback` 复用**：增加原子锁与 30s 冷却防并发风暴；新增 `rollback_enabling_count()` 消除 `memtonic.sh` 重复内联 `dumpsys rollback`。
 

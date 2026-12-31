@@ -6,7 +6,7 @@ MODDIR=${0%/*}
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_memtonic"
 
 _MT_VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_MT_VER="${_MT_VER:-v2.0.13}"
+_MT_VER="${_MT_VER:-v2.0.14}"
 echo "=========================================="
 echo "  RMG MemTonic 内存与异常守护 ${_MT_VER}"
 echo "=========================================="
@@ -96,6 +96,16 @@ if [ -n "$_zbd" ] && [ "$_zbd" != "none" ] && [ -r /sys/block/zram0/writeback_li
   fi
 else
   echo "  * UFS 闪存护航 (RAM Plus): 未启用 RAM Plus（纯内存 zram 模式）"
+fi
+_up_s=0; IFS='. ' read -r _up_s _ < /proc/uptime 2>/dev/null
+case "$_up_s" in ''|*[!0-9]*) _up_s=0;; esac
+_up_d=$(( _up_s / 86400 )); _up_h=$(( (_up_s % 86400) / 3600 ))
+if [ "$_up_s" -ge 259200 ]; then
+  _bot=$(dmesg 2>/dev/null | awk '/Unexpected outstanding_txns/{c++; if(match($0,/-[0-9]+/)){v=substr($0,RSTART,RLENGTH)+0; if(!h||v<m){m=v;h=1}}} END{print c+0, m+0}')
+  _bot_c=${_bot%% *}; _bot_m=${_bot#* }
+  echo "  * 内核运行时长: ${_up_d}天${_up_h}小时 | binder下溢: ${_bot_c:-0}次 (min=${_bot_m:-0})"
+else
+  echo "  * 内核运行时长: ${_up_d}天${_up_h}小时"
 fi
 echo ""
 

@@ -1,12 +1,11 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.13（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.14（SM-S9180 内存与异常主守护）
 #
-# v2.0.13 安全与稳定性加固（实机只读取证驱动）：
-# 1. PIDF 全链路校验 pid:starttime（覆盖 memtonic.pid 与 fluencyshield.pid），根治 PID 复用误判；
-# 2. maintenance() 增加 timeout -k 3 15 与局部子 shell trap 释放 compact.lock；
-# 3. 淘汰裸 pkill -9 -f，改为 NUL 分隔 argv[0]/argv[1] 精确校验后再发信号；
-# 4. scan_extreme_rogue() 移除动态 eval _ticks_${pid}，改用双 TSV 快照彻底根治 mksh VmData 泄漏（实机 2d12h 多占 ~11.8MB）；
-# 5. capture_incident() 增加原子锁与 30s 冷却防并发风暴；复用 rollback_enabling_count() 消除重复内联。
+# v2.0.14 自耗 CPU 根治与哨兵精修（实机 7.2 天日志审计驱动）：
+# 1. perfhal_sentinel 无论是否命中均推进 PERFHAL_TS_FILE，且息屏跳过 logcat、亮屏拉长至 600s（-94% logcat CPU）；
+# 2. fluency_shield.sh 全 0-fork 存活检查 + 息屏 60s 休眠 + 相机 2-tick 防抖 + 去重刷新 desc；
+# 3. 息屏门控 ss_heap_probe/rollback（2h）、合并双 dumpsys rollback + 6h 通知冷却、0-fork check_root_liveness；
+# 4. 修复 Android 16 dumpsys location 解析（listeners:/service:），idle_drain_sentinel GPS 15m 节流 + 懒查通话 + 冻结真空缓存 + 30m 日志限流/12h 通知。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -81,6 +80,17 @@ compact_fail_now() {
 
 perfhal_sentinel() {
   _ph_now=$1
+  # v2.0.14: 息屏完全跳过 logcat（避免扫描 29MiB 环形缓冲区），仅保留 0-fork 待重建检查
+  if screen_off; then
+    if [ -f "$PERFHAL_PENDING_FLAG" ] && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
+      if ! in_voice_call; then
+        perfhal_recycle_now daemon_idle 0
+      fi
+    fi
+    return 0
+  fi
+
+  _ph_scan_ts=$(date '+%Y-%m-%d %H:%M:%S.000' 2>/dev/null)
   _ph_since=""
   [ -r "$PERFHAL_TS_FILE" ] && IFS= read -r _ph_since < "$PERFHAL_TS_FILE" 2>/dev/null
   if [ -n "$_ph_since" ]; then
@@ -101,7 +111,22 @@ perfhal_sentinel() {
   _ph_cnt=${_ph_res%% *}
   _ph_last=${_ph_res#* }
   [ "$_ph_last" = "$_ph_res" ] && _ph_last=""
-  [ -n "$_ph_last" ] && echo "$_ph_last" > "$PERFHAL_TS_FILE" 2>/dev/null
+  # v2.0.14: 无论是否命中均推进游标，根治空闲期每轮全盘重扫 29MiB main buffer
+  if [ -n "$_ph_last" ] && [ -n "$_ph_scan_ts" ]; then
+    case "$_ph_last" in
+      *)
+        if awk -v a="$_ph_last" -v b="$_ph_scan_ts" 'BEGIN{exit !(a > b)}' 2>/dev/null; then
+          echo "$_ph_last" > "$PERFHAL_TS_FILE" 2>/dev/null
+        else
+          echo "$_ph_scan_ts" > "$PERFHAL_TS_FILE" 2>/dev/null
+        fi
+        ;;
+    esac
+  elif [ -n "$_ph_last" ]; then
+    echo "$_ph_last" > "$PERFHAL_TS_FILE" 2>/dev/null
+  elif [ -n "$_ph_scan_ts" ]; then
+    echo "$_ph_scan_ts" > "$PERFHAL_TS_FILE" 2>/dev/null
+  fi
 
   if [ "$_ph_cnt" -ge 3 ]; then
     echo "count=$_ph_cnt ts=$(date '+%Y-%m-%d %H:%M:%S')" > "$PERFHAL_PENDING_FLAG" 2>/dev/null
@@ -114,12 +139,6 @@ perfhal_sentinel() {
     if [ "$_ph_alert_last" -eq 0 ] || [ $((_ph_now - _ph_alert_last)) -ge 21600 ]; then
       echo "$_ph_now" > "$PERFHAL_ALERT_TS" 2>/dev/null
       notify_alert perfhal "MemTonic: 高通 PerfHAL 请求池耗尽(${_ph_cnt}次)，锁屏数秒即自动无感重建（也可在 WebUI 手动清池）"
-    fi
-  fi
-
-  if [ -f "$PERFHAL_PENDING_FLAG" ] && screen_off && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
-    if ! in_voice_call; then
-      perfhal_recycle_now daemon_idle 0
     fi
   fi
   return 0
@@ -229,7 +248,7 @@ thermal_sentinel() {
   return 0
 }
 
-# v2.0.11: 息屏隐性耗电只读哨兵（搭车 300s 息屏循环，亮屏 0-fork 跳过；只报账写 flag/log，绝不强杀或冻结）
+# v2.0.14: 息屏隐性耗电只读哨兵（GPS 15m 节流 + 懒查通话 + 冻结真空缓存 + 30m 日志限流 + 12h 持续空转通知）
 idle_drain_sentinel() {
   _id_now=$1
   if ! screen_off || [ -f "$CAMERA_ACTIVE_FLAG" ]; then
@@ -237,8 +256,13 @@ idle_drain_sentinel() {
     _idle_cpu_ts=0
     _idle_spin_pkg=""
     _idle_spin_streak=0
+    _idle_spin_vac_pkg=""
+    _idle_spin_vac_val=""
+    _idle_spin_log_pkg=""
+    _idle_spin_log_ts=0
     _idle_gps_pkg=""
     _idle_gps_streak=0
+    _idle_gps_last_ts=0
     return 0
   fi
   [ "${_sc_off_since:-0}" -gt 0 ] && [ $((_id_now - _sc_off_since)) -ge 300 ] || return 0
@@ -291,25 +315,50 @@ EOF
         else
           _idle_spin_pkg=$_id_hit_pkg
           _idle_spin_streak=1
+          _idle_spin_vac_pkg=""
+          _idle_spin_vac_val=""
         fi
         if [ "$_idle_spin_streak" -ge 2 ]; then
-          _id_vac=$(classify_freeze_vacuum "$_id_hit_pkg")
+          if [ "$_idle_spin_vac_pkg" = "$_id_hit_pkg" ] && [ -n "$_idle_spin_vac_val" ]; then
+            _id_vac=$_idle_spin_vac_val
+          else
+            _id_vac=$(classify_freeze_vacuum "$_id_hit_pkg")
+            _idle_spin_vac_pkg=$_id_hit_pkg
+            _idle_spin_vac_val=$_id_vac
+          fi
           echo "pkg=$_id_hit_pkg pid=$_id_hit_pid cpu=$_id_hit_pct kind=$_id_hit_kind vacuum=$_id_vac span=$_id_dt streak=$_idle_spin_streak ts=$(date '+%m-%d %H:%M:%S')" > "$IDLE_SPIN_FLAG" 2>/dev/null
-          logx W "warn=idle_cpu_spin pid=$_id_hit_pid pkg=$_id_hit_pkg cpu=${_id_hit_pct}% kind=$_id_hit_kind vacuum=$_id_vac span=${_id_dt}s streak=$_idle_spin_streak msg=息屏未冻结持续空转_只读告警"
+          if [ "$_idle_spin_log_pkg" != "$_id_hit_pkg" ] || [ "${_idle_spin_log_ts:-0}" -eq 0 ] || [ $((_id_now - ${_idle_spin_log_ts:-0})) -ge 1800 ]; then
+            _idle_spin_log_pkg=$_id_hit_pkg
+            _idle_spin_log_ts=$_id_now
+            logx W "warn=idle_cpu_spin pid=$_id_hit_pid pkg=$_id_hit_pkg cpu=${_id_hit_pct}% kind=$_id_hit_kind vacuum=$_id_vac span=${_id_dt}s streak=$_idle_spin_streak msg=息屏未冻结持续空转_只读告警"
+          fi
+          if [ "$_idle_spin_streak" -ge 4 ]; then
+            _id_n_last=0
+            [ -r "$IDLE_SPIN_NOTIFY_TS" ] && IFS= read -r _id_n_last < "$IDLE_SPIN_NOTIFY_TS" 2>/dev/null
+            case "$_id_n_last" in ''|*[!0-9]*) _id_n_last=0;; esac
+            [ "$_id_now" -lt "$_id_n_last" ] && _id_n_last=0
+            if [ "$_id_n_last" -eq 0 ] || [ $((_id_now - _id_n_last)) -ge 43200 ]; then
+              echo "$_id_now" > "$IDLE_SPIN_NOTIFY_TS" 2>/dev/null
+              notify_alert idle_spin "MemTonic: 息屏后台持续空转 ${_id_hit_pkg} (CPU ${_id_hit_pct}%, ${_id_vac})，可在 WebUI 查看详情"
+            fi
+          fi
         fi
       else
         _idle_spin_pkg=""
         _idle_spin_streak=0
+        _idle_spin_vac_pkg=""
+        _idle_spin_vac_val=""
       fi
     fi
   fi
   _idle_cpu_snap=$_id_cur_snap
   _idle_cpu_ts=$_id_now
 
-  # 维度 B：息屏高精度 GPS 定位持续占用（持续 2 轮，即 >=10 分钟）
-  if ! in_voice_call; then
+  # 维度 B：息屏高精度 GPS 定位持续占用（v2.0.14: 15m 节流 + 懒查 in_voice_call，持续 2 轮即 >=30m）
+  if [ "${_idle_gps_last_ts:-0}" -eq 0 ] || [ $((_id_now - ${_idle_gps_last_ts:-0})) -ge 900 ]; then
+    _idle_gps_last_ts=$_id_now
     _id_gps_info=$(idle_gps_active_culprit)
-    if [ -n "$_id_gps_info" ]; then
+    if [ -n "$_id_gps_info" ] && ! in_voice_call; then
       set -- $_id_gps_info
       _id_gpkg=${1:-}; _id_gintv=${2:-HIGH}
       if [ "$_id_gpkg" = "$_idle_gps_pkg" ]; then
@@ -687,10 +736,11 @@ taskset -p 0f $$ >/dev/null 2>&1
 logx E "event=start ver=$MT_VERSION pid=$$ mode=DualDaemon(memtonic+fluency_shield)"
 boot_postmortem
 
-# 启动初始化：检测并建立基线
-check_staged_rollback
+# 启动初始化：检测并建立基线（v2.0.14: 单次 dumpsys rollback 复用）
+_init_rb_cnt=$(rollback_enabling_count)
+check_staged_rollback "$_init_rb_cnt"
 env_baseline
-check_rollback_disarm
+check_rollback_disarm "$_init_rb_cnt"
 storm_restore_pending session_start
 rm -rf "$STORM_FLAG" "$PERFHAL_LOCK" 2>/dev/null
 restore_all_rogue
@@ -701,7 +751,7 @@ _prev_boot_id=""
 [ -r "$RUN/boot_id.state" ] && IFS= read -r _prev_boot_id < "$RUN/boot_id.state" 2>/dev/null
 if [ -n "$_cur_boot_id" ] && [ "$_cur_boot_id" != "$_prev_boot_id" ]; then
   echo "$_cur_boot_id" > "$RUN/boot_id.state" 2>/dev/null
-  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" "$VM_WMARK_ORIG" "$ZRAM_WBL_ORIG" "$THERMAL_FLAG" "$THERMAL_NOTIFY_TS" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
+  rm -f "$PERFHAL_RECYCLE_TS" "$PERFHAL_ALERT_TS" "$PERFHAL_TS_FILE" "$PERFHAL_PENDING_FLAG" "$MGLRU_TTL_ORIG" "$CNSS_DIAG_WAS_RUNNING" "$CPUCTL_SHARES_ORIG" "$VM_WMARK_ORIG" "$ZRAM_WBL_ORIG" "$THERMAL_FLAG" "$THERMAL_NOTIFY_TS" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" "$ROLLBACK_NOTIFY_TS" "$IDLE_SPIN_NOTIFY_TS" 2>/dev/null
 fi
 [ -s "$PERFHAL_TS_FILE" ] || date '+%Y-%m-%d %H:%M:%S.000' > "$PERFHAL_TS_FILE" 2>/dev/null
 
@@ -761,8 +811,13 @@ _idle_cpu_snap=""
 _idle_cpu_ts=0
 _idle_spin_pkg=""
 _idle_spin_streak=0
+_idle_spin_vac_pkg=""
+_idle_spin_vac_val=""
+_idle_spin_log_pkg=""
+_idle_spin_log_ts=0
 _idle_gps_pkg=""
 _idle_gps_streak=0
+_idle_gps_last_ts=0
 last_tick=""
 rm -f "$THERMAL_FLAG" 2>/dev/null
 
@@ -878,26 +933,30 @@ while true; do
   fi
 
   # ---------------------------------------------------------
-  # 2b. 每 5 分钟（独立巡检，不受 CAMERA_ACTIVE_FLAG 阻塞）：高通 PerfHAL 耗尽哨兵
+  # 2b. 高通 PerfHAL 耗尽哨兵（v2.0.14: 亮屏 600s 增量扫描；息屏跳过 logcat，仅 0-fork 检查待重建标志）
   # ---------------------------------------------------------
-  if [ $((now_s - last_perfhal_ts)) -ge 300 ]; then
+  if screen_off; then
+    [ -f "$PERFHAL_PENDING_FLAG" ] && perfhal_sentinel "$now_s"
+  elif [ $((now_s - last_perfhal_ts)) -ge 600 ]; then
     last_perfhal_ts=$now_s
     perfhal_sentinel "$now_s"
   fi
 
   # ---------------------------------------------------------
-  # 3. 每 30 分钟（且非 CAMERA_ACTIVE_FLAG 时）：Dalvik Java 堆只读预警
+  # 3. Dalvik Java 堆只读预警与回滚检测（v2.0.14: 亮屏 30m / 息屏 2h 门控 + 单次 dumpsys rollback 复用）
   # ---------------------------------------------------------
-  if [ $((now_s - last_ss_probe_ts)) -ge 1800 ] && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
+  _ss_intv=1800
+  screen_off && _ss_intv=7200
+  if [ $((now_s - last_ss_probe_ts)) -ge "$_ss_intv" ] && [ ! -f "$CAMERA_ACTIVE_FLAG" ]; then
     last_ss_probe_ts=$now_s
     ss_heap_probe 30min
     _cur_heap=$(cat "$SS_HEAP_KB_FILE" 2>/dev/null)
     case "$_cur_heap" in ''|*[!0-9]*) _cur_heap=0;; esac
+    _rb_cnt=$(rollback_enabling_count)
     _rb_checked_this_round=0
     if [ "$_cur_heap" -ge 450560 ]; then
       ss_heap_high_count=$((ss_heap_high_count + 1))
       if [ "$ss_heap_high_count" -ge 2 ]; then
-        _rb_cnt=$(rollback_enabling_count)
         _rb_checked_this_round=1
         if [ "$_rb_cnt" -eq 0 ]; then
           [ -f "$RUN/reboot_suppressed.flag" ] && rm -f "$RUN/reboot_suppressed.flag" 2>/dev/null
@@ -920,8 +979,8 @@ while true; do
         esac
       fi
     fi
-    [ "$_rb_checked_this_round" -eq 0 ] && check_staged_rollback
-    check_rollback_disarm
+    [ "$_rb_checked_this_round" -eq 0 ] && check_staged_rollback "$_rb_cnt"
+    check_rollback_disarm "$_rb_cnt"
   fi
 
   # ---------------------------------------------------------
