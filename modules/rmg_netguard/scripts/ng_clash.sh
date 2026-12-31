@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_clash.sh — RMG NetGuard v3.4.5 Clash配置补丁/漂移检测/inotify监听与同步 (sourced by netguard.sh)
+# ng_clash.sh — RMG NetGuard v3.5.0 Clash配置补丁/漂移检测/安全重载/inotify监听与同步 (sourced by netguard.sh)
 
 active_profile() {
   UUID=$(grep -o 'active_profile">[a-f0-9-]*' "$META_PREFS" 2>/dev/null | head -n 1 | sed 's/.*">//')
@@ -9,7 +9,7 @@ active_profile() {
 }
 
 reload_meta() {
-  am broadcast -a "${META_PKG}.intent.action.PROFILE_CHANGED" --es uuid "$1" -p "$META_PKG" >/dev/null 2>&1
+  am broadcast -a "${META_PKG}.intent.action.PROFILE_CHANGED" --es uuid "$1" -p "$META_PKG" </dev/null >/dev/null 2>&1 9>&-
 }
 
 # 动态检测 Clash geosite.dat 是否包含 CATEGORY-ADS-ALL（防止精简版 geosite.dat 导致 Clash 启动报错）
@@ -1214,7 +1214,9 @@ sync_all() {
       patch_clash "223.5.5.5" && touch "$FLAG_FB" && log_ev "INTEG" "AGH offline -> fallback 223.5.5.5 ($UUID)"
     elif [ "$port_ok" = "1" ] && [ -f "$FLAG_FB" ]; then
       if active_profile; then
-        patch_clash "$NS5591" && rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> restored $NS5591"
+        if patch_clash "$NS5591" && is_profile_patched "$NS5591"; then
+          rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> restored $NS5591"
+        fi
       else
         rm -f "$FLAG_FB" && log_ev "INTEG" "AGH online -> cleared stale fallback flag"
       fi
@@ -1251,26 +1253,78 @@ do_stop() {
   echo "OK: stopped"
 }
 
-# 核心 3：检测运行中的 Clash 内存配置是否落后于磁盘已补丁文件（使用 /proc/stat btime + /proc/$pid/stat starttime，规避 stat /proc/$pid 误报）
+# 核心 3：检测运行中的 Clash 内存配置是否落后于磁盘已补丁文件
+# 基准时间取 max(service_running.lock mtime, :background/主进程 starttime)，目标时间取 max($CFG mtime, $META_OVERRIDE mtime)
 clash_is_stale() {
   vpn_up || return 1
   active_profile || return 1
-  local cfg_ts="" pid="" best_ts=0 p_ts="" btime="" ticks=""
+  local cfg_ts=0 ov_ts=0 tgt_ts=0 pid="" best_ts=0 lock_ts=0 p_ts="" btime="" ticks=""
   cfg_ts=$(stat -c %Y "$CFG" 2>/dev/null)
-  case "$cfg_ts" in ''|*[!0-9]*) return 1 ;; esac
+  case "$cfg_ts" in ''|*[!0-9]*) cfg_ts=0 ;; esac
+  if [ -r "$META_OVERRIDE" ]; then
+    ov_ts=$(stat -c %Y "$META_OVERRIDE" 2>/dev/null)
+    case "$ov_ts" in ''|*[!0-9]*) ov_ts=0 ;; esac
+  fi
+  tgt_ts="$cfg_ts"
+  [ "$ov_ts" -gt "$tgt_ts" ] && tgt_ts="$ov_ts"
+  [ "$tgt_ts" -gt 0 ] || return 1
+
+  local lock_file="/data/data/$META_PKG/files/service_running.lock"
+  if [ -e "$lock_file" ]; then
+    lock_ts=$(stat -c %Y "$lock_file" 2>/dev/null)
+    case "$lock_ts" in ''|*[!0-9]*) lock_ts=0 ;; esac
+    [ "$lock_ts" -gt "$best_ts" ] && best_ts="$lock_ts"
+  fi
+
   btime=$(awk '/^btime[[:space:]]+/ { print $2; exit }' /proc/stat 2>/dev/null)
-  case "$btime" in ''|*[!0-9]*) return 1 ;; esac
-  for pid in $(pidof "$META_PKG" "${META_PKG}:background" 2>/dev/null); do
-    case "$pid" in ''|*[!0-9]*) continue ;; esac
-    [ -r "/proc/$pid/stat" ] || continue
-    ticks=$(awk '{ i = index($0, ")"); while ((j = index(substr($0, i + 1), ")")) > 0) i += j; s = substr($0, i + 2); n = split(s, a, /[[:space:]]+/); if (n >= 20) print a[20] }' "/proc/$pid/stat" 2>/dev/null)
-    case "$ticks" in ''|*[!0-9]*) continue ;; esac
-    p_ts=$(( btime + ticks / 100 ))
-    [ "$p_ts" -gt "$best_ts" ] && best_ts="$p_ts"
-  done
+  case "$btime" in ''|*[!0-9]*) btime=0 ;; esac
+  if [ "$btime" -gt 0 ]; then
+    for pid in $(pidof "${META_PKG}:background" 2>/dev/null); do
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      [ -r "/proc/$pid/stat" ] || continue
+      ticks=$(awk '{ i = index($0, ")"); while ((j = index(substr($0, i + 1), ")")) > 0) i += j; s = substr($0, i + 2); n = split(s, a, /[[:space:]]+/); if (n >= 20) print a[20] }' "/proc/$pid/stat" 2>/dev/null)
+      case "$ticks" in ''|*[!0-9]*) continue ;; esac
+      p_ts=$(( btime + ticks / 100 ))
+      [ "$p_ts" -gt "$best_ts" ] && best_ts="$p_ts"
+    done
+  fi
   [ "$best_ts" -gt 0 ] || return 1
-  [ "$cfg_ts" -gt $(( best_ts + 2 )) ] && return 0
+  [ "$tgt_ts" -gt $(( best_ts + 2 )) ] && return 0
   return 1
+}
+
+# 安全无痛重载 Clash Meta（官方导出 ExternalControlActivity STOP_CLASH -> START_CLASH，不强杀进程）
+clash_reload_safe() {
+  local act="${META_PKG}/com.github.kr328.clash.ExternalControlActivity" i=0 down=0 up=0
+  am start --activity-no-animation \
+    -a "${META_PKG}.action.STOP_CLASH" \
+    -n "$act" </dev/null >/dev/null 2>&1 9>&- || return 1
+  while [ "$i" -lt 20 ]; do
+    if ! vpn_up; then down=1; break; fi
+    sleep 0.3 2>/dev/null || sleep 1
+    i=$(( i + 1 ))
+  done
+  sleep 1
+  am start --activity-no-animation \
+    -a "${META_PKG}.action.START_CLASH" \
+    -n "$act" </dev/null >/dev/null 2>&1 9>&- || return 1
+  i=0
+  while [ "$i" -lt 25 ]; do
+    if vpn_up; then up=1; break; fi
+    sleep 0.3 2>/dev/null || sleep 1
+    i=$(( i + 1 ))
+  done
+  [ "$up" = "1" ] || return 1
+  sleep 1
+  if [ "$(mode_get)" = "auto" ]; then
+    ensure_agh_direct_route
+    [ "$(agh_pid)" != "0" ] && agh_port_up && ensure_tun_bypass
+  fi
+  log_ev "REPAIR" "reloaded Clash Meta safely via ExternalControlActivity (down=$down, up=$up)"
+  if clash_is_stale; then
+    return 2
+  fi
+  return 0
 }
 
 (return 0 2>/dev/null) || { echo "ng_clash.sh must be sourced by netguard.sh"; exit 1; }

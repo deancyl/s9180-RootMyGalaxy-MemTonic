@@ -2,6 +2,24 @@
 
 ---
 
+## RMG NetGuard v3.5.0 (vc54) — 11 项全栈升级为「真·一键自动修复」、双阶段 UDP 53 探活与定向轻刷新（2026-12-31）
+
+### 白话速览（你实际会感受到的变化）
+- **「一键全栈修复（11 项）」真正能自动修好问题**：告别以前碰到 Clash 没重载、系统 DNS 异常、FCM 断连、超时告警时只弹文字建议；现在自动执行无痛重载、定向轻刷新、越界规则清理、安全唤醒与自动拉起，并自动复检。
+- **Clash 配置过期无痛自动重载**：通过官方 `ExternalControlActivity` 安全重载（不强杀、不抢前台），同时修复复用 `:background` 导致的假误报和混入 UI 进程/`override.json` 导致的漏报。
+- **真·穿透网络探活**：新增第二阶段真实物理 UDP 53 探测，彻底告别被 AGH 12 小时乐观缓存骗过去的“假正常”。
+- **精准轻刷新单一异常链路替代飞行模式**：只刷出问题的单一物理链路（Wi-Fi 或蜂窝数据，不动通话/蓝牙），不会误刷健康链路；历史超时且双阶段探活正常时不重启 AGH，也不把 `1.2s` 极速档永久降级为 `2.0s`。
+- **WebUI 直显修复明细**：体检卡内直接渲染 `✅ 已自动修复 / 🔎 实测复检 / ⚠️ 仅硬限制人工项` 与修复前后对比，新增「轻刷新活动网络」独立按钮。
+
+### 技术细节与修复清单
+- `ng_clash.sh`：`clash_is_stale()` 改用 `max(service_running.lock, :background starttime)`（仅查 `pidof "${META_PKG}:background"`）对比 `max($CFG, $META_OVERRIDE)`；新增 `clash_reload_safe()`（`STOP_CLASH`/`START_CLASH` + `9>&-`）；`FLAG_FB` 恢复补校验 `is_profile_patched "$NS5591"`；`reload_meta()` 补 `9>&-`。
+- `ng_net.sh`：新增 `net_active_transport()`、双阶段 `net_live_dns_probe()`（`busybox setuidgid 0:3004` 直测 `223.5.5.5`/`223.6.6.6` 绕过缓存与 `tun0`，返回 `0/1/2/3`）、`net_bounce_transport()`（`none` 回退 `mobile_data`/`wifi_on` 与严格 `[ "$cur" = "$tr" ]` 等待）及 `fcm_repair_ip6_and_wake()`（`before_cnt > 0 && remain == 0`、`MCS_HEARTBEAT` + `ACTION_HEARTBEAT_NOW` `-p com.google.android.gms` `9>&-` + 3s 轮询）。
+- `ng_agh_diag.sh` / `netguard.sh`：`netd_audit()` 解析 `NETD_BAD_TR` 并按异常链路定向修复；`agh_log_audit()` 引入 `agh_log_repaired_ts` 水位线；第 11 项重启 AGH 后调用 `_restore_netguard_rules()` 消除 `tun+` 豁免竞态，历史超时双阶段探活通过时仅清水位线（不重启、不永久降级 `fast`）；`ksu_update` 热合并补 `webroot/*` `0644` 且仅 `kill_verified_ng` 停旧监听；AGH 意外离线自动拉起；新增 `net_bounce` 子命令与结构化修复 JSON。
+- `webroot/index.html` / 入口脚本：新增 `#rep_box` 修复明细面板（`actRepair` 超时 `75000ms`）与「轻刷新活动网络」按钮；全模块 14 文件统一升至 `v3.5.0 (vc54)`（纯 LF）。
+- **实机验证（SM-S9180 / KernelSU v3.3.2）**：12/12 `.sh` 设备 `sh -n` 全过；14/14 文件 SHA256 一致；Wi-Fi 与纯蜂窝下双阶段探活均 `RC=0`；故障注入闭环（`clash_stale` 无痛重载 + FCM 广播唤醒直连、孤立 `update` + `ip6tables` 非 53 规则清理）全部恢复 `after=11/0/0`；`FD9=CLEAN`、`tombstones=64`（`delta=0`），多路 `generate_204` 均稳定返回 `204`。
+
+---
+
 ## RMG NetGuard v3.4.5 (vc53) — 升级 `nameserver-policy` 三层防误伤收口（`rule-set`/`geosite` 兜底未来新公共 DNS）（2026-12-25）
 
 ### 白话速览（你实际会感受到的变化）

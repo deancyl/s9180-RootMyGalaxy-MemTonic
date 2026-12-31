@@ -1,6 +1,6 @@
 id=rmg_netguard
 name=RMG NetGuard (Zero-Shell Kernel DNS Guard)
-version=v3.4.5
-versionCode=53
+version=v3.5.0
+versionCode=54
 author=Deancyl
-description=RMG NetGuard v3.4.5：0 常驻 Shell 进程；升级 nameserver-policy 三层防误伤收口（rule-set/geosite 无视新旧公共 DNS 一律收口回 AGH、代理节点域与机场私有 DoH/UDP DNS 永不误伤、其余域名仅收口已知公共与被墙 DNS）；保留 WebUI 11 项体检与一键修复。
+description=RMG NetGuard v3.5.0：0 常驻 Shell 进程；全面升级「真·一键全栈修复 (11项)」（Clash ExternalControlActivity 无痛自动重载 + 修正 stale 误报/override.json 漏报、AGH 意外离线自动拉起/持续超时探活自愈与水位线、netd 异常精准轻刷新单一物理链路替代飞行模式、FCM IPv6 越界规则清理与唤醒、update 热合并解锁）；WebUI 直显修复明细与前后对比。

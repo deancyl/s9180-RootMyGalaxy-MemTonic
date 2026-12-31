@@ -48,8 +48,8 @@ details.card summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.4.5</span></div>
-<div id="stale_banner" class="alert">⚠️ 检测到磁盘上的 Clash 补丁新于当前运行中的 Clash 进程，请手动关开一次 Clash 以加载最新防断网配置。</div>
+<div class="hdr"><h1>RMG NetGuard</h1><span class="ver" id="ui_ver">v3.5.0</span></div>
+<div id="stale_banner" class="alert">⚠️ 检测到磁盘上的 Clash 补丁/override.json 新于当前运行中的 Clash，点击下方「一键全栈修复」可自动无痛重载。</div>
 <div id="agh_off_banner" class="alert alert-info">ℹ️ AdGuardHome 当前未运行（广告过滤已暂停，Clash 已自动熔断至 223.5.5.5 防断网）；可点击下方「启动 AGH」一键恢复。</div>
 <div class="card">
 <div class="card-hdr"><h2>实时运行拓扑</h2></div>
@@ -67,6 +67,7 @@ details.card summary::-webkit-details-marker{display:none}
 <button id="b_fix" class="btn-fix" onclick="actRepair()">一键全栈修复</button>
 <button id="b_doc" class="btn-ac" onclick="loadDoctor()">重新体检</button>
 </div>
+<div id="rep_box" style="display:none;background:#141920;border:1px solid #2b3440;border-radius:6px;padding:7px 9px;margin-bottom:6px;font-size:11.5px;line-height:1.45"></div>
 <div id="doc_list"><div class="d-desc">正在执行全栈体检…</div></div>
 </div>
 <div class="grid">
@@ -78,6 +79,7 @@ details.card summary::-webkit-details-marker{display:none}
 <button id="b_agh_stop" class="btn-warn" onclick="actAghStop()">停止 AGH</button>
 <button id="b_up" class="btn-ac" onclick="actUpstream()">切换上游档位</button>
 <button id="b_flush" onclick="actFlush()">刷新连接 (清僵死)</button>
+<button id="b_bounce" class="btn-warn" onclick="actBounce()">轻刷新活动网络</button>
 </div>
 <div class="card">
 <div class="card-hdr"><h2>AGH 域名快捷白名单 (防误拦)</h2><span id="wl_cnt" class="ver">--</span></div>
@@ -99,7 +101,7 @@ details.card summary::-webkit-details-marker{display:none}
 <script>
 var SCRIPT='/system/bin/sh /data/adb/modules/rmg_netguard/scripts/netguard.sh ';
 var curStatus=null,busy=false,logLoaded=false;
-var ALL_BTNS=['b1','b2','b3','b4','b_fix','b_doc','b_agh_go','b_agh_stop','b_up','b_flush','b_wl_add','b_log'];
+var ALL_BTNS=['b1','b2','b3','b4','b_fix','b_doc','b_agh_go','b_agh_stop','b_up','b_flush','b_bounce','b_wl_add','b_log'];
 function $(i){return document.getElementById(i);}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function log(m){$('log_out').textContent='['+new Date().toLocaleTimeString()+'] '+m;}
@@ -212,20 +214,47 @@ function refreshAll(){
 if(busy)return;busy=true;setB(true);
 loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
 }
+function renderRepairBox(res){
+var box=$('rep_box');if(!box)return;
+var h='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>修复结果</b>';
+if(res.before&&res.after){
+h+='<span class="ver">正常 '+res.before.ok+'→'+res.after.ok+' · 提醒 '+res.before.warn+'→'+res.after.warn+' · 异常 '+res.before.fail+'→'+res.after.fail+'</span>';
+}
+h+='</div>';
+if(res.fixed&&res.fixed.length){
+res.fixed.forEach(function(s){h+='<div style="color:#6ee7b7">✅ '+esc(s)+'</div>';});
+}else{
+h+='<div style="color:#94a3b8">当前全栈 11 项均已合规，无需自动修改</div>';
+}
+if(res.verified&&res.verified.length){
+res.verified.forEach(function(s){h+='<div style="color:#7dd3fc">🔎 '+esc(s)+'</div>';});
+}
+if(res.manual&&res.manual.length){
+res.manual.forEach(function(s){h+='<div style="color:#fde68a">⚠️ '+esc(s)+'</div>';});
+}
+box.innerHTML=h;
+box.style.display='block';
+}
 function actRepair(){
-if(busy)return;busy=true;setB(true);log('正在执行一键全栈修复（含路由/劫持/监听器/AGH上游与白名单/Clash补丁）…');
+if(busy)return;busy=true;setB(true);log('正在执行真·一键全栈修复（路由/劫持/监听器/AGH上游与拉起/Clash无痛重载/FCM/netd精准刷新）…');
 execCmd(SCRIPT+'repair',function(r,o,e){
 if(r!==0){busy=false;setB(false);log('一键修复失败: '+(e||o));return;}
 try{
 var res=parseLastJson(o);
-var msg='一键修复完成: 修复 '+res.fixed_cnt+' 项';
-if(res.fixed&&res.fixed.length)msg+='\n- '+res.fixed.join('\n- ');
-else msg+=' (当前全栈状态均已合规，无需改动)';
-if(res.need_clash_restart===1)msg+='\n⚠️ 请手动关开一次 Clash 以加载最新内存配置';
+renderRepairBox(res);
+var msg='一键修复完成: 自动修复 '+res.fixed_cnt+' 项';
+if(res.fixed&&res.fixed.length)msg+='\n✅ '+res.fixed.join('\n✅ ');
+if(res.verified&&res.verified.length)msg+='\n🔎 '+res.verified.join('\n🔎 ');
+if(res.manual&&res.manual.length)msg+='\n⚠️ '+res.manual.join('\n⚠️ ');
 log(msg);
 }catch(x){log('修复完成: '+(o||'').trim());}
 loadStatus(function(){loadDoctor(function(){loadWhitelist(function(){busy=false;setB(false);});});});
-},30000);
+},75000);
+}
+function actBounce(){
+if(busy)return;
+if(typeof confirm==='function'&&!confirm('仅短暂刷新当前活动的单一物理网络（数据或 Wi-Fi）约 2~3 秒以替换开关飞行模式，不影响通话与蓝牙，是否继续？'))return;
+run('轻刷新活动物理网络','net_bounce auto',30000);
 }
 function run(name,sub,ms){
 if(busy)return;busy=true;setB(true);log('执行: '+name+'…');

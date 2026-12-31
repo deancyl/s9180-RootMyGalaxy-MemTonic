@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_agh_diag.sh — RMG NetGuard v3.4.5 AGH YAML审计修复/白名单/11项体检与控制 (sourced by netguard.sh)
+# ng_agh_diag.sh — RMG NetGuard v3.5.0 AGH YAML审计修复/白名单/11项体检与真·一键全栈修复 (sourced by netguard.sh)
 
 # 核心 4：AGH 上游配置体检与一键修复（纯 UDP 并行 + 档位联动：fast=1.2s / relaxed=2.0s + B站/FCM 白名单放行）
 agh_yaml_audit_upstream() {
@@ -295,8 +295,13 @@ agh_restart_safe() {
 agh_log_audit() {
   local blog="${1:-/data/adb/agh/bin.log}"
   local now_str="${2:-$(date '+%Y/%m/%d %H:%M:%S')}"
+  local rep_ts="0"
+  if [ -r "$AGH_LOG_REPAIRED_TS" ]; then
+    read -r rep_ts < "$AGH_LOG_REPAIRED_TS" 2>/dev/null
+    case "$rep_ts" in ''|*[!0-9]*) rep_ts="0" ;; esac
+  fi
   [ -r "$blog" ] || { echo "skip|未检测到 AGH 运行日志"; return 0; }
-  tail -n 1000 "$blog" 2>/dev/null | awk -v now_str="$now_str" '
+  tail -n 1000 "$blog" 2>/dev/null | awk -v now_str="$now_str" -v rep_ts="$rep_ts" '
     function days_from_civil(y, m, d,   era, yoe, doy, doe) {
       y -= (m <= 2) ? 1 : 0
       era = int((y >= 0 ? y : y - 399) / 400)
@@ -316,6 +321,7 @@ agh_log_audit() {
     BEGIN {
       now_ep = parse_ts(now_str)
       cut_ep = now_ep - 1800
+      if (rep_ts + 0 > cut_ep) cut_ep = rep_ts + 0
       to_recent = 0; to_old = 0; tun_recent = 0; uniq_min = 0; uniq_sec = 0
     }
     /\[error\]/ && /i\/o timeout/ {
@@ -324,7 +330,7 @@ agh_log_audit() {
         ts_txt = substr($0, RSTART, RLENGTH)
         ts_ep = parse_ts(ts_txt)
       }
-      if (now_ep > 0 && ts_ep > 0 && ts_ep < cut_ep) {
+      if (now_ep > 0 && ts_ep > 0 && ts_ep <= cut_ep) {
         to_old++
         next
       }
@@ -337,13 +343,13 @@ agh_log_audit() {
     }
     END {
       if (tun_recent > 0) {
-        printf "warn|近30m含 %d 次 TUN 倒灌超时(总%d条/%d分钟), 建议点刷新连接\n", tun_recent, to_recent, uniq_min
+        printf "warn|近30m含 %d 次 TUN 倒灌超时(总%d条/%d分钟), 可一键修复清僵死连接\n", tun_recent, to_recent, uniq_min
       } else if (uniq_min >= 3 || uniq_sec >= 20) {
-        printf "warn|近30m活跃超时 %d 条(%d个分钟/%d秒, 弱网可切 2.0s 宽容档)\n", to_recent, uniq_min, uniq_sec
+        printf "warn|近30m活跃超时 %d 条(%d个分钟/%d秒, 可一键修复/自愈或切 2.0s 宽容档)\n", to_recent, uniq_min, uniq_sec
       } else if (to_recent > 0) {
-        printf "ok|近30m仅瞬时尖峰 %d 条(%d分钟, 历史%d条已忽略)\n", to_recent, uniq_min, to_old
+        printf "ok|近30m仅瞬时尖峰 %d 条(%d分钟, 历史/已自愈%d条已忽略)\n", to_recent, uniq_min, to_old
       } else {
-        printf "ok|近30m无超时(历史%d条已过期, 无 TUN 倒灌)\n", to_old
+        printf "ok|近30m无超时(历史/已自愈%d条已忽略, 无 TUN 倒灌)\n", to_old
       }
     }
   '
@@ -650,16 +656,42 @@ do_log_panel() {
   fi
 }
 
+NETD_BAD_TR=""
 netd_audit() {
+  NETD_BAD_TR=""
   local dump broken_cnt low_info
   dump=$(dumpsys dnsresolver 2>/dev/null)
   [ -n "$dump" ] || { echo "skip|无法读取 dnsresolver"; return 0; }
   broken_cnt=$(echo "$dump" | grep -c "BROKEN" 2>/dev/null)
   if [ "${broken_cnt:-0}" -gt 0 ]; then
-    echo "fail|检测到 ${broken_cnt} 个 DNS 被标为 BROKEN (建议开关飞行模式)"
+    NETD_BAD_TR=$(echo "$dump" | tr -d '\r' | awk '
+      /^[[:space:]]*NetId:[[:space:]]*[0-9]+/ { cur_tr="" }
+      /TransportType:/ {
+        if ($0 ~ /WIFI/) cur_tr="wifi"
+        else if ($0 ~ /CELLULAR/) cur_tr="cellular"
+        else if ($0 ~ /VPN/) cur_tr="vpn"
+        else cur_tr=""
+      }
+      /BROKEN/ {
+        if (cur_tr != "" && !seen[cur_tr]++) {
+          if (out != "") out = out " "
+          out = out cur_tr
+        }
+      }
+      END { print out }
+    ' 2>/dev/null)
+    echo "fail|检测到 ${broken_cnt} 个 DNS 被标为 BROKEN${NETD_BAD_TR:+ (链路:${NETD_BAD_TR})}"
     return 0
   fi
-  low_info=$(echo "$dump" | awk '
+  local low_parsed=""
+  low_parsed=$(echo "$dump" | tr -d '\r' | awk '
+    /^[[:space:]]*NetId:[[:space:]]*[0-9]+/ { cur_tr="" }
+    /TransportType:/ {
+      if ($0 ~ /WIFI/) cur_tr="wifi"
+      else if ($0 ~ /CELLULAR/) cur_tr="cellular"
+      else if ($0 ~ /VPN/) cur_tr="vpn"
+      else cur_tr=""
+    }
     /score\{[0-9.]+\}/ && /s\)[[:space:]]+score\{/ {
       s = $0
       age = -1; sc = 100
@@ -674,12 +706,24 @@ netd_audit() {
       }
       if (age >= 0 && age <= 1800 && sc < 70) {
         ip = $1
-        printf "%s(%.1f) ", ip, sc
+        info = info ip "(" sprintf("%.1f", sc) ") "
+        if (cur_tr != "" && !seen[cur_tr]++) {
+          if (trs != "") trs = trs " "
+          trs = trs cur_tr
+        }
+      }
+    }
+    END {
+      if (info != "") {
+        sub(/[[:space:]]+$/, "", info)
+        print trs "|" info
       }
     }
   ' 2>/dev/null)
-  if [ -n "$low_info" ]; then
-    echo "warn|近30m存在低分 DNS 节点: ${low_info% }"
+  if [ -n "$low_parsed" ]; then
+    NETD_BAD_TR="${low_parsed%%|*}"
+    low_info="${low_parsed#*|}"
+    echo "warn|近30m存在低分 DNS 节点: ${low_info}${NETD_BAD_TR:+ (链路:${NETD_BAD_TR})}"
     return 0
   fi
   echo "ok|系统 DNS 评分正常，无 BROKEN"
@@ -831,11 +875,11 @@ EOF
     _add_item "clash_patch" "Clash 串联与防死锁补丁" "fail" "订阅/override.json 存在漂移或旧版规则"
   fi
 
-  # 7. Clash 内存配置是否过期（磁盘已补丁但运行中 Clash 未重启）
+  # 7. Clash 内存配置是否过期（磁盘已补丁但运行中 Clash 未重载）
   if vpn_up; then
     if clash_is_stale; then
       need_clash=1
-      _add_item "clash_reload" "Clash 内存配置同步" "warn" "磁盘配置新于运行中进程，需手动关开一次 Clash 生效"
+      _add_item "clash_reload" "Clash 内存配置同步" "warn" "磁盘配置/override.json 新于运行中 Clash，点「一键全栈修复」可无痛自动重载"
     else
       _add_item "clash_reload" "Clash 内存配置同步" "ok" "运行中 Clash 已加载最新配置"
     fi
@@ -878,36 +922,105 @@ EOF
     "$ok_cnt" "$warn_cnt" "$fail_cnt" "$need_clash" "$items"
 }
 
+_doc_counts() {
+  local dj=""
+  dj=$(do_doctor 2>/dev/null | tail -n 1)
+  local okc warnc failc
+  okc=$(printf '%s\n' "$dj" | sed -n 's/.*"ok":\([0-9]*\).*/\1/p' | head -n 1)
+  warnc=$(printf '%s\n' "$dj" | sed -n 's/.*"warn":\([0-9]*\).*/\1/p' | head -n 1)
+  failc=$(printf '%s\n' "$dj" | sed -n 's/.*"fail":\([0-9]*\).*/\1/p' | head -n 1)
+  echo "${okc:-0} ${warnc:-0} ${failc:-0}"
+}
+
+_stamp_agh_log_repaired() {
+  local now_str="" ep=""
+  now_str=$(date '+%Y/%m/%d %H:%M:%S')
+  ep=$(awk -v now_str="$now_str" '
+    function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+      y -= (m <= 2) ? 1 : 0
+      era = int((y >= 0 ? y : y - 399) / 400)
+      yoe = y - era * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+      return era * 146097 + doe - 719468
+    }
+    BEGIN {
+      if (split(now_str, a, " ") >= 2 && split(a[1], dt, "/") == 3 && split(a[2], tm, ":") >= 3) {
+        print days_from_civil(dt[1]+0, dt[2]+0, dt[3]+0) * 86400 + (tm[1]+0) * 3600 + (tm[2]+0) * 60 + int(tm[3]+0)
+      }
+    }
+  ')
+  [ -n "$ep" ] && echo "$ep" > "$AGH_LOG_REPAIRED_TS" 2>/dev/null
+}
+
 do_repair() {
-  local fixed="" sep="" agh_need_restart=0 need_clash=0 fixed_cnt=0
+  local fixed="" fsep="" fixed_cnt=0
+  local verified="" vsep=""
+  local manual="" msep=""
+  local agh_need_restart=0 need_clash=0
+  local b_ok b_warn b_fail a_ok a_warn a_fail
+  read -r b_ok b_warn b_fail <<EOF
+$(_doc_counts)
+EOF
   _add_fix() {
-    fixed="${fixed}${sep}\"$(_json_esc "$1")\""
-    sep=","
+    fixed="${fixed}${fsep}\"$(_json_esc "$1")\""
+    fsep=","
     fixed_cnt=$(( fixed_cnt + 1 ))
   }
+  _add_ver() {
+    verified="${verified}${vsep}\"$(_json_esc "$1")\""
+    vsep=","
+  }
+  _add_man() {
+    manual="${manual}${msep}\"$(_json_esc "$1")\""
+    msep=","
+  }
 
-  # 1. 清理无待合并目录的残留 update 标记
-  if [ -f "$MODDIR/update" ] && [ ! -d "/data/adb/modules_update/rmg_netguard" ]; then
-    rm -f "$MODDIR/update" 2>/dev/null && _add_fix "已清理残留 update 锁定标记"
-  fi
+  local mode agh_dis=0
+  mode=$(mode_get)
+  [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
 
-  # 2. 若当前为 observe，提醒保持模式；auto 模式下修复 17500/24500 路由 + 僵死 tun0 连接
-  if [ "$(mode_get)" = "auto" ]; then
-    if ip_is_iproute2; then
-      local r_ok=1
-      "$IP_BIN" rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
-      "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
-      "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
-      "$IP_BIN" -6 rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
-      "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
-      "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
-      if [ "$r_ok" = "0" ]; then
-        ensure_agh_direct_route && _add_fix "已重建 v4/v6 17500→24500 防倒灌路由"
+  # 9. ksu_update：孤立 update 直接删；存在 modules_update/rmg_netguard 按热合并标准安全合并
+  if [ -f "$MODDIR/update" ]; then
+    local mu="/data/adb/modules_update/rmg_netguard"
+    if [ ! -d "$mu" ]; then
+      rm -f "$MODDIR/update" 2>/dev/null && _add_fix "已清理孤立的 update 锁定标记"
+    else
+      if cp -a "$mu/." "$MODDIR/" 2>/dev/null && rm -rf "$mu" "$MODDIR/update" 2>/dev/null; then
+        chmod 0755 "$MODDIR" "$MODDIR/scripts" "$MODDIR/webroot" 2>/dev/null
+        chmod 0755 "$MODDIR"/*.sh "$MODDIR/scripts"/*.sh 2>/dev/null
+        chmod 0644 "$MODDIR/module.prop" "$MODDIR/webroot"/* 2>/dev/null
+        chown -R 0:0 "$MODDIR" 2>/dev/null
+        command -v chcon >/dev/null 2>&1 && chcon -R u:object_r:system_file:s0 "$MODDIR" 2>/dev/null
+        # 仅终止旧 inotifyd 监听（严禁调用 hotinstall.sh/service.sh 误杀自身），交由第 3 项原位拉起新监听
+        kill_verified_ng "rmg_netguard/scripts/on_agh.sh" TERM
+        kill_verified_ng "rmg_netguard/scripts/on_clash.sh" TERM
+        _add_fix "已安全热合并 modules_update 并解除 update 开关锁（稍后原位刷新监听）"
+      else
+        _add_man "modules_update 热合并失败，请重启设备完成模块更新"
       fi
     fi
   fi
 
-  # 3. 检查并修复 AGH AdGuardHome.yaml（纯 UDP 并行 1.2s + B站/FCM 关键白名单放行）
+  # 1. uid0_route：auto 模式下修复 17500/24500 路由
+  if [ "$mode" != "auto" ]; then
+    _add_man "当前为只读观测模式 (observe)，跳过路由/劫持/监听器自动修改"
+  elif ! ip_is_iproute2; then
+    _add_man "系统 ip 命令非 iproute2，无法维护 17500/24500 策略路由"
+  else
+    local r_ok=1
+    "$IP_BIN" rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
+    "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
+    "$IP_BIN" rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
+    "$IP_BIN" -6 rule show 2>/dev/null | grep -q "^24500:.*nop" || r_ok=0
+    "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*fwmark (0x0|0)/0x3ffff.*goto 24500" || r_ok=0
+    "$IP_BIN" -6 rule show 2>/dev/null | grep -qE "^17500:.*unresolved" && r_ok=0
+    if [ "$r_ok" = "0" ]; then
+      ensure_agh_direct_route && _add_fix "已重建 v4/v6 17500→24500 防倒灌路由"
+    fi
+  fi
+
+  # 4 & 5. agh_upstream / agh_whitelist：配置修复 + AGH 意外离线自动拉起
   if [ -r "$AGH_YAML" ]; then
     local up_res up_st="" up_dt="" wl_res wl_st="" wl_dt=""
     up_res=$(agh_yaml_audit_upstream)
@@ -923,41 +1036,54 @@ EOF
       local yrc=$?
       if [ "$yrc" = "0" ]; then
         agh_need_restart=1
-        _add_fix "已修正 AGH 纯UDP并行($(agh_target_timeout))并放行B站/FCM(mtalk)白名单"
+        _add_fix "已修正 AGH 纯UDP双主($(agh_target_timeout))并补齐 B站/FCM 白名单"
       fi
     fi
   fi
 
-  # 4. 若 AGH 配置被修改且 AGH 正在运行，安全重启 AGH 使配置立即生效
-  if [ "$agh_need_restart" = "1" ] && [ "$(agh_pid)" != "0" ]; then
-    if agh_restart_safe; then
-      _add_fix "已重启 AGH 使新上游与白名单生效"
-    else
-      _add_fix "AGH 重启超时，请检查 AGH 模块状态"
-    fi
-  fi
-
-  # 5. 修复 53 端口劫持链（在线补全 v4/v6 挂载与 tun+/NetCheck；离线摘除残留劫持防断网）
   local p port_ok=0
   p=$(agh_pid)
   [ "$p" != "0" ] && agh_port_up && port_ok=1
+
+  if [ "$agh_dis" = "1" ]; then
+    _add_man "AdGuardHome 模块已在 KernelSU 中被禁用，已保持 Clash 223.5.5.5 防断网兜底"
+  elif [ "$port_ok" = "0" ] && [ "$mode" = "auto" ]; then
+    if agh_start_safe; then
+      p=$(agh_pid)
+      [ "$p" != "0" ] && agh_port_up && port_ok=1
+      if [ "$port_ok" = "1" ]; then
+        agh_need_restart=0
+        _add_fix "AGH 意外离线，已自动拉起 AdGuardHome (PID $p)"
+      fi
+    else
+      _add_man "尝试自动启动 AGH 失败，请检查 AGH 模块日志"
+    fi
+  elif [ "$agh_need_restart" = "1" ] && [ "$p" != "0" ]; then
+    if agh_restart_safe; then
+      _add_fix "已安全重启 AGH 使新上游与白名单立即生效"
+    else
+      _add_man "AGH 重启超时，请检查 AGH 模块状态"
+    fi
+  fi
+
+  # 2. tun_bypass：修复 53 端口劫持链（仅 auto 模式挂载，避免 observe 模式误打假日志）
   if [ "$port_ok" = "1" ]; then
-    rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
-    local need_ipt=0
-    if agh_ipt_enabled && ! iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1 && [ -x "$AGH_IPT_SCRIPT" ]; then
-      "$AGH_IPT_SCRIPT" enable </dev/null >/dev/null 2>&1 9>&-
-      need_ipt=1
-    fi
-    iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || need_ipt=1
-    if agh_block_v6_enabled && ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
-      ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null || need_ipt=1
-    fi
-    iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null || need_ipt=1
-    ensure_tun_bypass
-    if [ "$(mode_get)" = "auto" ]; then
+    if [ "$mode" = "auto" ]; then
+      rm -f "$FLAG_MANUAL_DETACH" 2>/dev/null
+      local need_ipt=0
+      if agh_ipt_enabled && ! iptables -w -t nat -L "$AGH_CHAIN" >/dev/null 2>&1 && [ -x "$AGH_IPT_SCRIPT" ]; then
+        "$AGH_IPT_SCRIPT" enable </dev/null >/dev/null 2>&1 9>&-
+        need_ipt=1
+      fi
+      iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || need_ipt=1
+      if agh_block_v6_enabled && ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
+        ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null || need_ipt=1
+      fi
+      iptables -w -t nat -C "$AGH_CHAIN" -o tun+ -j RETURN 2>/dev/null || need_ipt=1
+      ensure_tun_bypass
       ensure_agh_attached
+      [ "$need_ipt" = "1" ] && _add_fix "已补全 53 端口劫持(v4/v6)与 tun+/NetCheck 豁免"
     fi
-    [ "$need_ipt" = "1" ] && _add_fix "已补全 53 端口劫持(v4/v6)与 tun+/NetCheck 豁免"
   else
     if iptables -w -t nat -C OUTPUT -j "$AGH_CHAIN" 2>/dev/null || ip6tables -w -t filter -C OUTPUT -j "$AGH_BLOCK6" 2>/dev/null; then
       do_detach >/dev/null
@@ -965,26 +1091,44 @@ EOF
     fi
   fi
 
-  # 6. 自愈双 inotifyd 监听器
-  local need_in=0 _ap=""
-  _ap=$(ng_alive_pidfile "$RUN/inotify.pid" "on_agh.sh") || _ap=""
-  if ! ng_has_listener "on_agh.sh"; then
-    need_in=1
-  elif [ -d /data/adb/modules/AdGuardHome ] && [ -n "$_ap" ] && ! cmdline_has "$_ap" "/data/adb/modules/AdGuardHome"; then
-    need_in=1
-  fi
-  ng_has_listener "on_clash.sh" || need_in=1
-  if [ "$need_in" = "1" ] && [ "$(mode_get)" = "auto" ]; then
-    ensure_listeners
-    _add_fix "已恢复双 inotifyd 自动联动监听器"
+  # 3. listeners：自愈双 inotifyd，且当 Clash 订阅目录数与监听不匹配时自动 refresh_clash_watch
+  if [ "$mode" = "auto" ]; then
+    local need_in=0 _ap="" _cp=""
+    _ap=$(ng_alive_pidfile "$RUN/inotify.pid" "on_agh.sh") || _ap=""
+    if ! ng_has_listener "on_agh.sh"; then
+      need_in=1
+    elif [ -d /data/adb/modules/AdGuardHome ] && [ -n "$_ap" ] && ! cmdline_has "$_ap" "/data/adb/modules/AdGuardHome"; then
+      need_in=1
+    fi
+    ng_has_listener "on_clash.sh" || need_in=1
+    if [ "$need_in" = "1" ]; then
+      ensure_listeners
+      _add_fix "已恢复双 inotifyd 自动联动监听器"
+    fi
+    _cp=$(ng_alive_pidfile "$RUN/clash_inotify.pid" "on_clash.sh") || _cp=""
+    if [ -n "$_cp" ] && [ -d "$META_IMPORT" ]; then
+      local miss_dir=0 _pdir
+      for _pdir in "$META_IMPORT"/*; do
+        [ -d "$_pdir" ] || continue
+        if ! cmdline_has "$_cp" "$_pdir"; then
+          miss_dir=1; break
+        fi
+      done
+      if [ "$miss_dir" = "1" ]; then
+        refresh_clash_watch
+        _add_fix "已刷新 Clash 订阅目录 inotifyd 监听列表"
+      fi
+    fi
   fi
 
-  # 7. 修复 Clash 串联补丁（sniffer override-destination=false + geosite:cn + override.json 去被墙DoH）
-  if [ "$(integ_get)" = "on" ] && active_profile; then
-    if [ "$port_ok" = "1" ] && { [ -f "$FLAG_FB" ] || ! is_profile_patched; }; then
+  # 6. clash_patch：修复 Clash 串联补丁
+  if [ "$(integ_get)" != "on" ]; then
+    _add_man "Clash 串联补丁当前处于关闭态，如需联动广告过滤请先开启串联"
+  elif active_profile; then
+    if [ "$port_ok" = "1" ] && { [ -f "$FLAG_FB" ] || ! is_profile_patched "$NS5591"; }; then
       local had_fb=0
       [ -f "$FLAG_FB" ] && had_fb=1
-      if patch_clash "$NS5591"; then
+      if patch_clash "$NS5591" && is_profile_patched "$NS5591"; then
         rm -f "$FLAG_FB" 2>/dev/null
         if [ "$PATCH_CHANGED" = "1" ] || [ "$had_fb" = "1" ]; then
           _add_fix "已脱离 fallback 并重新注入 Clash 串联与防死锁补丁"
@@ -1001,13 +1145,162 @@ EOF
     _add_fix "已清除滞留 fallback 标记"
   fi
 
-  # 8. 检测运行中的 Clash 是否需要手动开关一次以重载内存配置
-  if clash_is_stale; then
-    need_clash=1
+  # 7. clash_reload：若真 stale 且 VPN 在线，直接无痛热重载 Clash（STOP_CLASH -> START_CLASH）
+  if vpn_up && clash_is_stale; then
+    if clash_reload_safe; then
+      _add_fix "已无痛自动重载 Clash 内存配置 (ExternalControlActivity)"
+      _add_ver "Clash 配置同步复检通过，tun0 已恢复"
+    else
+      need_clash=1
+      _add_man "Clash 自动重载未完全确认，建议手动关开一次 Clash"
+    fi
   fi
 
-  log_ev "REPAIR" "one-click repair finished (fixed=$fixed_cnt, need_clash_restart=$need_clash)"
-  printf '{"fixed_cnt":%d,"need_clash_restart":%d,"fixed":[%s]}\n' "$fixed_cnt" "$need_clash" "$fixed"
+  # 10. fcm_health：自动清除 ip6tables 非 53 越界规则 + 僵死 5228 清理与唤醒
+  local fcm_res fcm_st="" fcm_dt=""
+  fcm_res=$(fcm_audit)
+  IFS='|' read -r fcm_st fcm_dt <<EOF
+$fcm_res
+EOF
+  if [ "$fcm_st" != "ok" ] && [ "$fcm_st" != "skip" ]; then
+    fcm_repair_ip6_and_wake
+    if [ "$LAST_FCM_DEL" = "1" ] && [ "$fcm_st" = "fail" ]; then
+      _add_fix "已精准删除 ip6tables ${AGH_BLOCK6} 中非 53 端口违规拦截规则"
+    fi
+    if [ "$LAST_FCM_WOKE" = "1" ]; then
+      _add_fix "已清理半开 5228 连接并发送 GMS FCM 安全唤醒广播"
+    fi
+    local fcm_after fcm_ast="" fcm_adt=""
+    fcm_after=$(fcm_audit)
+    IFS='|' read -r fcm_ast fcm_adt <<EOF
+$fcm_after
+EOF
+    if [ "$fcm_ast" = "ok" ]; then
+      _add_ver "FCM 复检通过: $fcm_adt"
+    else
+      _add_man "FCM 复检仍未直连: $fcm_adt"
+    fi
+  fi
+
+  # 8. netd_health & 11. agh_log_health：真修复（定向刷新异常链路/双阶段探活/重启后补回 tun+ 豁免/水位线）
+  local nd_res nd_st="" nd_dt="" lg_res lg_st="" lg_dt="" bounced_once=0
+  NETD_BAD_TR=""
+  nd_res=$(netd_audit)
+  IFS='|' read -r nd_st nd_dt <<EOF
+$nd_res
+EOF
+  lg_res=$(agh_log_audit)
+  IFS='|' read -r lg_st lg_dt <<EOF
+$lg_res
+EOF
+
+  if [ "$nd_st" = "fail" ] || [ "$nd_st" = "warn" ]; then
+    local _bad_trs="$NETD_BAD_TR" _bt _did_nd=0
+    if [ -n "$_bad_trs" ]; then
+      for _bt in $_bad_trs; do
+        case "$_bt" in
+          wifi|cellular)
+            if net_bounce_transport "$_bt"; then
+              bounced_once=1; _did_nd=1
+              _add_fix "检测到 netd DNS ${nd_st}，已定向轻刷新异常链路 (${_bt})"
+            fi
+            ;;
+          vpn)
+            if vpn_up && clash_reload_safe; then
+              _did_nd=1
+              _add_fix "检测到 VPN DNS ${nd_st}，已无痛重载 Clash Meta"
+            fi
+            ;;
+        esac
+      done
+    fi
+    if [ "$_did_nd" = "0" ]; then
+      if net_bounce_transport auto; then
+        bounced_once=1; _did_nd=1
+        _add_fix "检测到 netd DNS ${nd_st}，已精准轻刷新活动链路 (${LAST_BOUNCE_TR})"
+      else
+        _add_man "未找到可刷新的异常/活动网络，请确认 Wi-Fi/蜂窝已开启"
+      fi
+    fi
+    if [ "$_did_nd" = "1" ]; then
+      local nd_after nd_ast="" nd_adt=""
+      nd_after=$(netd_audit)
+      IFS='|' read -r nd_ast nd_adt <<EOF
+$nd_after
+EOF
+      _add_ver "netd 复检: ${nd_ast} (${nd_adt})"
+    fi
+  fi
+
+  _restore_netguard_rules() {
+    if [ "$(mode_get)" = "auto" ]; then
+      ensure_agh_direct_route
+      ensure_tun_bypass
+      [ ! -f "$FLAG_MANUAL_DETACH" ] && ensure_agh_attached
+    fi
+  }
+
+  if [ "$lg_st" = "warn" ] && [ "$port_ok" = "1" ]; then
+    local is_tun_bf=0 pr_rc=0
+    case "$lg_dt" in *"TUN 倒灌"*) is_tun_bf=1 ;; esac
+    if [ "$is_tun_bf" = "1" ]; then
+      ensure_agh_direct_route
+      flush_stale_agh_tun_sockets
+      agh_restart_safe && _add_fix "检测到 TUN 倒灌超时，已重建路由、清理僵死连接并重启 AGH"
+      _restore_netguard_rules
+      net_live_dns_probe "$NS5591" "www.baidu.com"
+      pr_rc=$?
+      if [ "$pr_rc" = "0" ]; then
+        _stamp_agh_log_repaired
+        _add_ver "TUN 倒灌修复后双阶段 DNS 探活通过，已更新日志水位线"
+      else
+        _add_man "TUN 倒灌修复后双阶段 DNS 探活仍未通过 (rc=$pr_rc)，请排查当前网络"
+      fi
+    else
+      # 先执行双阶段探活（阶段① AGH 5591 + 阶段② uid=0:3004 物理 UDP 53 穿透，消除 12h 乐观缓存假阳性）
+      net_live_dns_probe "$NS5591" "www.baidu.com"
+      pr_rc=$?
+      if [ "$pr_rc" = "0" ]; then
+        flush_stale_agh_tun_sockets
+        _stamp_agh_log_repaired
+        _add_ver "双阶段实时 DNS 探活均正常(AGH+物理UDP 53)，仅历史残留超时，已清水位线且保留当前档位"
+      else
+        flush_stale_agh_tun_sockets
+        agh_restart_safe && _add_fix "实时 DNS 探活异常 (rc=$pr_rc)，已清理僵死连接并重启 AGH 刷新 socket 池"
+        _restore_netguard_rules
+        net_live_dns_probe "$NS5591" "www.baidu.com"
+        pr_rc=$?
+        if [ "$pr_rc" = "0" ]; then
+          _stamp_agh_log_repaired
+          _add_ver "重启 AGH 后双阶段 DNS 探活恢复正常，已更新日志水位线"
+        elif [ "$bounced_once" = "0" ]; then
+          if net_bounce_transport auto; then
+            bounced_once=1
+            _add_fix "AGH 探活仍异常 (rc=$pr_rc)，已精准轻刷新活动链路 (${LAST_BOUNCE_TR}) 打破僵死 IP"
+            net_live_dns_probe "$NS5591" "www.baidu.com"
+            pr_rc=$?
+            if [ "$pr_rc" = "0" ]; then
+              _stamp_agh_log_repaired
+              _add_ver "轻刷新后双阶段 DNS 探活恢复正常，已更新日志水位线"
+            else
+              _add_man "轻刷新后双阶段 DNS 探活仍失败 (rc=$pr_rc)，可能是基带/PDN 卡死，可手动开关一次飞行模式或切换 2.0s 宽容档"
+            fi
+          else
+            _add_man "双阶段 DNS 探活失败且未能刷新物理链路，请检查当前网络连接或手动开关一次飞行模式"
+          fi
+        else
+          _add_man "已轻刷新链路但双阶段 DNS 探活仍失败 (rc=$pr_rc)，可手动开关一次飞行模式或切换 2.0s 宽容档"
+        fi
+      fi
+    fi
+  fi
+
+  read -r a_ok a_warn a_fail <<EOF
+$(_doc_counts)
+EOF
+  log_ev "REPAIR" "v3.5.0 repair done (fixed=$fixed_cnt, before=${b_ok}/${b_warn}/${b_fail}, after=${a_ok}/${a_warn}/${a_fail}, need_clash_restart=$need_clash)"
+  printf '{"ok":1,"fixed_cnt":%d,"need_clash_restart":%d,"before":{"ok":%d,"warn":%d,"fail":%d},"after":{"ok":%d,"warn":%d,"fail":%d},"fixed":[%s],"verified":[%s],"manual":[%s]}\n' \
+    "$fixed_cnt" "$need_clash" "$b_ok" "$b_warn" "$b_fail" "$a_ok" "$a_warn" "$a_fail" "$fixed" "$verified" "$manual"
 }
 
 do_status() {
@@ -1030,7 +1323,7 @@ do_status() {
   [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
   if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.4.5" agh_prof agh_dis=0
+  local ver="v3.5.0" agh_prof agh_dis=0
   agh_prof=$(agh_profile_get)
   [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then
