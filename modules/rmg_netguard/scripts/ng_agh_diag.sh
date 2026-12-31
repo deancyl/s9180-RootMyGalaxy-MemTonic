@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_agh_diag.sh — RMG NetGuard v3.5.0 AGH YAML审计修复/白名单/11项体检与真·一键全栈修复 (sourced by netguard.sh)
+# ng_agh_diag.sh — RMG NetGuard v3.5.1 AGH YAML审计修复/白名单/11项体检与真·一键全栈修复 (sourced by netguard.sh)
 
 # 核心 4：AGH 上游配置体检与一键修复（纯 UDP 并行 + 档位联动：fast=1.2s / relaxed=2.0s + B站/FCM 白名单放行）
 agh_yaml_audit_upstream() {
@@ -7,7 +7,7 @@ agh_yaml_audit_upstream() {
   local prof
   prof=$(agh_profile_get)
   awk -v prof="$prof" '
-    BEGIN { in_dns=0; st=""; mode=""; timeout=""; has_doh=0; up_cnt=0; fb_cnt=0 }
+    BEGIN { in_dns=0; st=""; mode=""; timeout=""; has_doh=0; up_cnt=0; fb_cnt=0; up_ali=0; up_tx=0; up_other=0 }
     /^dns:[[:space:]]*(#.*)?$/ { in_dns=1; next }
     /^[A-Za-z0-9_-]+:/ { in_dns=0; st="" }
     !in_dns { next }
@@ -23,6 +23,14 @@ agh_yaml_audit_upstream() {
     st == "up" && /^[[:space:]]+-[[:space:]]+/ {
       up_cnt++
       if ($0 ~ /(https:\/\/|tls:\/\/|quic:\/\/|h3:\/\/|sdns:\/\/)/) has_doh=1
+      u=$0
+      sub(/^[[:space:]]+-[[:space:]]+/, "", u)
+      sub(/[[:space:]]*#.*/, "", u)
+      gsub(/["'\''[:space:]]/, "", u)
+      sub(/:53$/, "", u)
+      if (u == "223.5.5.5" || u == "223.6.6.6") up_ali=1
+      else if (u == "119.29.29.29" || u == "119.28.28.28" || u == "1.12.12.12" || u == "120.53.53.53") up_tx=1
+      else if (u != "") up_other=1
       next
     }
     st == "fb" && /^[[:space:]]+-[[:space:]]+/ {
@@ -42,6 +50,7 @@ agh_yaml_audit_upstream() {
       } else {
         if (t_sec > 0 && t_sec <= 1.5) t_ok=1
       }
+      vendor_cnt = up_ali + up_tx + up_other
       if (has_doh) {
         printf "fail|含DoH/DoT有状态上游(切网易半开僵死), timeout=%s, mode=%s\n", (timeout==""?"默认":timeout), (mode==""?"默认":mode)
       } else if (!t_ok) {
@@ -54,9 +63,11 @@ agh_yaml_audit_upstream() {
         printf "warn|非parallel并行模式(当前%s), timeout=%s\n", (mode==""?"load_balance":mode), timeout
       } else if (up_cnt < 2) {
         printf "warn|主上游少于2个(%d个), timeout=%s\n", up_cnt, timeout
+      } else if (vendor_cnt < 2) {
+        printf "warn|主上游同属单一厂商(易并发限速齐超时), timeout=%s，建议一键切跨厂商并行\n", timeout
       } else {
         plab=(prof=="relaxed" ? "弱网宽容" : "极速")
-        printf "ok|纯UDP并行(%d主+%d备), timeout=%s (%s档)\n", up_cnt, fb_cnt, timeout, plab
+        printf "ok|跨厂商纯UDP并行(%d主+%d备), timeout=%s (%s档)\n", up_cnt, fb_cnt, timeout, plab
       }
     }
   ' "$AGH_YAML" 2>/dev/null
@@ -109,12 +120,12 @@ agh_yaml_repair() {
       if (!seen_up) {
         print di "upstream_dns:"
         print di "  - 223.5.5.5"
-        print di "  - 223.6.6.6"
+        print di "  - 119.29.29.29"
         seen_up=1
       }
       if (!seen_fb) {
         print di "fallback_dns:"
-        print di "  - 119.29.29.29"
+        print di "  - 223.6.6.6"
         seen_fb=1
       }
     }
@@ -188,7 +199,7 @@ agh_yaml_repair() {
       di=dns_i()
       print di "upstream_dns:"
       print di "  - 223.5.5.5"
-      print di "  - 223.6.6.6"
+      print di "  - 119.29.29.29"
       seen_up=1
       if ($0 ~ /^[[:space:]]+upstream_dns:[[:space:]]*(#.*)?$/) st="skip_list"
       next
@@ -196,7 +207,7 @@ agh_yaml_repair() {
     in_dns && /^[[:space:]]+fallback_dns:/ {
       di=dns_i()
       print di "fallback_dns:"
-      print di "  - 119.29.29.29"
+      print di "  - 223.6.6.6"
       seen_fb=1
       if ($0 ~ /^[[:space:]]+fallback_dns:[[:space:]]*(#.*)?$/) st="skip_list"
       next
@@ -751,6 +762,10 @@ fcm_audit() {
     f && /<[^>]+>/ { exit }
   ')
   if [ -n "$sock" ]; then
+    if fcm_is_stuck_on_cell; then
+      echo "warn|FCM 滞留蜂窝 (${sock})，当前默认网络为 Wi-Fi，点「一键全栈修复」可安全迁回 Wi-Fi"
+      return 0
+    fi
     local fam="IPv4"
     case "$sock" in
       \[::ffff:*|::ffff:*) fam="IPv4" ;;
@@ -975,6 +990,13 @@ EOF
     manual="${manual}${msep}\"$(_json_esc "$1")\""
     msep=","
   }
+  _restore_netguard_rules() {
+    if [ "$(mode_get)" = "auto" ]; then
+      ensure_agh_direct_route
+      ensure_tun_bypass
+      [ ! -f "$FLAG_MANUAL_DETACH" ] && ensure_agh_attached
+    fi
+  }
 
   local mode agh_dis=0
   mode=$(mode_get)
@@ -1036,7 +1058,7 @@ EOF
       local yrc=$?
       if [ "$yrc" = "0" ]; then
         agh_need_restart=1
-        _add_fix "已修正 AGH 纯UDP双主($(agh_target_timeout))并补齐 B站/FCM 白名单"
+        _add_fix "已修正 AGH 跨厂商纯UDP双主(223.5.5.5+119.29.29.29, $(agh_target_timeout))并补齐 B站/FCM 白名单"
       fi
     fi
   fi
@@ -1060,6 +1082,7 @@ EOF
     fi
   elif [ "$agh_need_restart" = "1" ] && [ "$p" != "0" ]; then
     if agh_restart_safe; then
+      _restore_netguard_rules
       _add_fix "已安全重启 AGH 使新上游与白名单立即生效"
     else
       _add_man "AGH 重启超时，请检查 AGH 模块状态"
@@ -1167,18 +1190,24 @@ EOF
     if [ "$LAST_FCM_DEL" = "1" ] && [ "$fcm_st" = "fail" ]; then
       _add_fix "已精准删除 ip6tables ${AGH_BLOCK6} 中非 53 端口违规拦截规则"
     fi
-    if [ "$LAST_FCM_WOKE" = "1" ]; then
-      _add_fix "已清理半开 5228 连接并发送 GMS FCM 安全唤醒广播"
+    if [ "$LAST_FCM_MIGRATED" = "1" ]; then
+      _add_fix "已将滞留蜂窝的 FCM 5228 长连接安全迁回 Wi-Fi"
+    elif [ "$LAST_FCM_SKIP_UNREACH" = "1" ]; then
+      _add_man "当前 Wi-Fi 出口无法直连 mtalk.google.com:5228，已保留蜂窝推送防断联"
+    elif [ "$LAST_FCM_WOKE" = "1" ]; then
+      _add_fix "已清理半开/旧 5228 连接并发送 GMS FCM 安全唤醒广播"
     fi
-    local fcm_after fcm_ast="" fcm_adt=""
-    fcm_after=$(fcm_audit)
-    IFS='|' read -r fcm_ast fcm_adt <<EOF
+    if [ "$LAST_FCM_SKIP_UNREACH" != "1" ]; then
+      local fcm_after fcm_ast="" fcm_adt=""
+      fcm_after=$(fcm_audit)
+      IFS='|' read -r fcm_ast fcm_adt <<EOF
 $fcm_after
 EOF
-    if [ "$fcm_ast" = "ok" ]; then
-      _add_ver "FCM 复检通过: $fcm_adt"
-    else
-      _add_man "FCM 复检仍未直连: $fcm_adt"
+      if [ "$fcm_ast" = "ok" ]; then
+        _add_ver "FCM 复检通过: $fcm_adt"
+      else
+        _add_man "FCM 复检仍未直连: $fcm_adt"
+      fi
     fi
   fi
 
@@ -1231,14 +1260,6 @@ EOF
       _add_ver "netd 复检: ${nd_ast} (${nd_adt})"
     fi
   fi
-
-  _restore_netguard_rules() {
-    if [ "$(mode_get)" = "auto" ]; then
-      ensure_agh_direct_route
-      ensure_tun_bypass
-      [ ! -f "$FLAG_MANUAL_DETACH" ] && ensure_agh_attached
-    fi
-  }
 
   if [ "$lg_st" = "warn" ] && [ "$port_ok" = "1" ]; then
     local is_tun_bf=0 pr_rc=0
@@ -1298,7 +1319,7 @@ EOF
   read -r a_ok a_warn a_fail <<EOF
 $(_doc_counts)
 EOF
-  log_ev "REPAIR" "v3.5.0 repair done (fixed=$fixed_cnt, before=${b_ok}/${b_warn}/${b_fail}, after=${a_ok}/${a_warn}/${a_fail}, need_clash_restart=$need_clash)"
+  log_ev "REPAIR" "v3.5.1 repair done (fixed=$fixed_cnt, before=${b_ok}/${b_warn}/${b_fail}, after=${a_ok}/${a_warn}/${a_fail}, need_clash_restart=$need_clash)"
   printf '{"ok":1,"fixed_cnt":%d,"need_clash_restart":%d,"before":{"ok":%d,"warn":%d,"fail":%d},"after":{"ok":%d,"warn":%d,"fail":%d},"fixed":[%s],"verified":[%s],"manual":[%s]}\n' \
     "$fixed_cnt" "$need_clash" "$b_ok" "$b_warn" "$b_fail" "$a_ok" "$a_warn" "$a_fail" "$fixed" "$verified" "$manual"
 }
@@ -1323,7 +1344,7 @@ do_status() {
   [ "$port_ok" = "0" ] && [ -f "$FLAG_FB" ] && exp_ns="223.5.5.5"
   if is_profile_patched "$exp_ns"; then patched="yes"; fi
   if clash_is_stale; then c_stale=1; fi
-  local ver="v3.5.0" agh_prof agh_dis=0
+  local ver="v3.5.1" agh_prof agh_dis=0
   agh_prof=$(agh_profile_get)
   [ -f /data/adb/modules/AdGuardHome/disable ] && agh_dis=1
   if [ -r "$MODDIR/module.prop" ]; then

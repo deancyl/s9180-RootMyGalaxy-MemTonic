@@ -2,6 +2,20 @@
 
 ---
 
+## RMG NetGuard v3.5.1 (vc55) — AGH 跨厂商异构双主并行与 FCM 滞留蜂窝安全迁回 Wi-Fi（2026-12-31）
+
+### 白话速览（你实际会感受到的变化）
+- **AGH 上游升级为跨厂商双主并行**：`upstream_dns` 改为阿里 `223.5.5.5` + 腾讯 `119.29.29.29`（备用 `223.6.6.6`），规避单厂商并发限速/抖动导致双主同时超时需等待 `1.2s` 回退的问题。
+- **FCM 滞留蜂窝精准检出与安全迁回 Wi-Fi**：第 10 项体检现可识别“默认网络为 Wi-Fi 但 GMS 推送仍停在蜂窝 `Cell(0)`”的状态；一键修复先经 `wlan0` 物理出口预检 `mtalk.google.com:5228` 可达性，确认通畅再安全迁回 Wi-Fi，受限 Wi-Fi 下自动保留蜂窝推送不断联。
+
+### 技术细节与修复清单
+- `ng_net.sh`：`net_live_dns_probe()` 阶段②物理直测改为 `223.5.5.5 -> 119.29.29.29 -> 223.6.6.6`；新增 `fcm_is_stuck_on_cell()` 与 `fcm_wifi_5228_reachable()`（严格过滤 IPv4/IPv6 token 排除 `Address 1:` 序号，`setuidgid 0:3004 busybox nc -z -w 3` 直测 `5228`）；升级 `fcm_repair_ip6_and_wake()`（IPv6 `src "[<v6>]" sport = ":<port>"` 精确语法、仅清理非 `wlan0` 蜂窝套接字、`MCS_HEARTBEAT` + `ACTION_HEARTBEAT_NOW` + `15s` 轮询）。
+- `ng_agh_diag.sh`：`agh_yaml_audit_upstream()` 检测主上游是否跨厂商；`agh_yaml_repair()` 统一写入 `[223.5.5.5, 119.29.29.29]` + fallback `[223.6.6.6]`；`_restore_netguard_rules()` 上提至 `do_repair()` 顶部确保 AGH 重启后立即补回路由与豁免；`fcm_audit()` 与第 10 项补齐滞留蜂窝告警及迁移/保留明细反馈。
+- 全模块 14 文件统一升至 `v3.5.1 (vc55)`（纯 LF）。
+- **实机验证（SM-S9180 / KernelSU v3.3.2）**：14/14 SHA256 一致、`sh -n` 与 `node --check` 全过；修复前精准检出 `9 ok / 2 warn / 0 fail`，一键修复后 `11 ok / 0 warn / 0 fail`；`GcmService` `In-use` 迁回 `WiFi(1)`；重启后 `bin.log` 0 条上游超时；`sync_rules` 幂等 `delta=0`、`FD9=CLEAN`、`tombstones delta=0`、双路径 `204` 正常。
+
+---
+
 ## RMG NetGuard v3.5.0 (vc54) — 11 项全栈升级为「真·一键自动修复」、双阶段 UDP 53 探活与定向轻刷新（2026-12-31）
 
 ### 白话速览（你实际会感受到的变化）

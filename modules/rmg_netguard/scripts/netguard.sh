@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG NetGuard v3.5.0 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration, AGH Control & True One-Click 11-Item Doctor/Repair
+# RMG NetGuard v3.5.1 — Kernel-Native -o tun+ Bypass, Persistent pref 17500->24500 nop Anchor, Clash Integration, AGH Control & True One-Click 11-Item Doctor/Repair
 # 0 permanent shell daemons, 0 curl, 0 UDP probes, 0 SIGHUP.
 unset ASH_STANDALONE
 if [ -z "${_RMG_MKSH:-}" ] && [ -x /system/bin/sh ]; then

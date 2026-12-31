@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_clash.sh — RMG NetGuard v3.5.0 Clash配置补丁/漂移检测/安全重载/inotify监听与同步 (sourced by netguard.sh)
+# ng_clash.sh — RMG NetGuard v3.5.1 Clash配置补丁/漂移检测/安全重载/inotify监听与同步 (sourced by netguard.sh)
 
 active_profile() {
   UUID=$(grep -o 'active_profile">[a-f0-9-]*' "$META_PREFS" 2>/dev/null | head -n 1 | sed 's/.*">//')

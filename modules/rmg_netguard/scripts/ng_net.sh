@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ng_net.sh — RMG NetGuard v3.5.0 策略路由/Socket清理/iptables旁路/传输层轻刷新/FCM自愈 (sourced by netguard.sh)
+# ng_net.sh — RMG NetGuard v3.5.1 策略路由/Socket清理/iptables旁路/传输层轻刷新/FCM自愈 (sourced by netguard.sh)
 
 # 核心 1A：AGH 上游防倒灌策略路由（自建私有锚点 pref 24500 nop，位于 24000 (tun0) 之后、所有物理网卡默认路由之前；
 # pref 17500 使用精确掩码 0x0/0x3ffff 仅匹配未绑定 netId 的 uid=0 套接字并跳转至 24500，绝不黑洞带 netId 的系统 5G/Wi-Fi DNS 探测；
@@ -350,7 +350,7 @@ net_live_dns_probe() {
     # 阶段②：仅 auto 模式探 127.0.0.1:5591 且存在 busybox 时，以 uid=0,gid=3004 直测物理链路 UDP 53（绕过 AGH 缓存与 tun0）
     if [ "$(mode_get)" = "auto" ] && [ "$target" = "$NS5591" ] && [ -n "$bb" ]; then
       local up_ip="" up_out="" s2_ok=0
-      for up_ip in 223.5.5.5 223.6.6.6; do
+      for up_ip in 223.5.5.5 119.29.29.29 223.6.6.6; do
         up_out=$("$bb" setuidgid 0:3004 "$bb" timeout 3 "$bb" nslookup "$host" "$up_ip" </dev/null 2>/dev/null 9>&-)
         if [ $? -eq 0 ] && echo "$up_out" | awk '/^Name:/{f=1} f && /^Address/{ok=1} END{exit !ok}'; then
           s2_ok=1
@@ -430,14 +430,70 @@ net_bounce_transport() {
   [ "$ok" = "1" ] && return 0 || return 1
 }
 
-# FCM IPv6 越界规则精准清理 + 安全唤醒广播
+# 检测 FCM 是否在默认网络为 Wi-Fi 时滞留蜂窝 Cell(0)
+fcm_is_stuck_on_cell() {
+  [ "$(net_active_transport)" = "wifi" ] || return 1
+  dumpsys activity service com.google.android.gms/.gcm.GcmService 2>/dev/null | tr -d '\r' | awk '
+    /Is client connected:[[:space:]]*true/ { conn=1 }
+    /Network Status:/ { in_ns=1; next }
+    in_ns && /^[[:space:]]*Preferred:.*WiFi\(/ { pref_wifi=1 }
+    in_ns && /^[[:space:]]*In-use by client:.*Cell\(/ { inuse_cell=1 }
+    in_ns && /^[[:space:]]*$/ { in_ns=0 }
+    END { exit !(conn && pref_wifi && inuse_cell) }
+  '
+}
+
+# 预检当前 Wi-Fi 物理出口（绕过 tun0）是否能解析并直连 mtalk.google.com:5228
+fcm_wifi_5228_reachable() {
+  local bb="/data/adb/ksu/bin/busybox" ips="" out="" ip="" found="" up_ip=""
+  if [ ! -x "$bb" ]; then
+    bb=$(command -v busybox 2>/dev/null || echo "")
+  fi
+  [ -n "$bb" ] || return 1
+
+  if [ "$(agh_pid)" != "0" ] && agh_port_up; then
+    out=$("$bb" timeout 3 "$bb" nslookup mtalk.google.com "$NS5591" </dev/null 2>/dev/null 9>&-)
+    if [ $? -eq 0 ]; then
+      found=$(echo "$out" | awk '/^Name:/{f=1; next} f && /^Address/{for(i=2;i<=NF;i++){if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || ($i ~ /:/ && $i !~ /:$/ && $i ~ /^[0-9a-fA-F:]+$/)){print $i; break}}}')
+      [ -n "$found" ] && ips="$ips $found"
+    fi
+  fi
+
+  if [ "$(mode_get)" = "auto" ]; then
+    for up_ip in 223.5.5.5 119.29.29.29; do
+      out=$("$bb" setuidgid 0:3004 "$bb" timeout 3 "$bb" nslookup mtalk.google.com "$up_ip" </dev/null 2>/dev/null 9>&-)
+      if [ $? -eq 0 ]; then
+        found=$(echo "$out" | awk '/^Name:/{f=1; next} f && /^Address/{for(i=2;i<=NF;i++){if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || ($i ~ /:/ && $i !~ /:$/ && $i ~ /^[0-9a-fA-F:]+$/)){print $i; break}}}')
+        [ -n "$found" ] && ips="$ips $found"
+      fi
+    done
+  fi
+
+  ips=$(printf '%s\n' $ips | awk 'NF && !seen[$0]++')
+  [ -n "$ips" ] || return 1
+
+  for ip in $ips; do
+    if [ "$(mode_get)" = "auto" ]; then
+      "$bb" setuidgid 0:3004 "$bb" nc -z -w 3 "$ip" 5228 </dev/null >/dev/null 2>&1 9>&- && return 0
+    else
+      "$bb" nc -z -w 3 "$ip" 5228 </dev/null >/dev/null 2>&1 9>&- && return 0
+    fi
+  done
+  return 1
+}
+
+# FCM IPv6 越界规则精准清理 + 滞留蜂窝带预检安全迁回 Wi-Fi + 安全唤醒广播
 LAST_FCM_DEL=0
 LAST_FCM_WOKE=0
 LAST_FCM_CONNECTED=0
+LAST_FCM_MIGRATED=0
+LAST_FCM_SKIP_UNREACH=0
 fcm_repair_ip6_and_wake() {
   LAST_FCM_DEL=0
   LAST_FCM_WOKE=0
   LAST_FCM_CONNECTED=0
+  LAST_FCM_MIGRATED=0
+  LAST_FCM_SKIP_UNREACH=0
   local before_cnt=0 remain=0 rule=""
   if ip6tables -w -t filter -L "$AGH_BLOCK6" >/dev/null 2>&1; then
     before_cnt=$(ip6tables -w -t filter -S "$AGH_BLOCK6" 2>/dev/null | awk '
@@ -470,7 +526,75 @@ fcm_repair_ip6_and_wake() {
   local sock=""
   sock=$(ss -H -n -t -p 2>/dev/null | awk '$1=="ESTAB" && $5 ~ /:(5228|5229|5230)$/ && /gms/ { print $5; exit }')
   if [ -n "$sock" ]; then
-    LAST_FCM_CONNECTED=1
+    if ! fcm_is_stuck_on_cell; then
+      LAST_FCM_CONNECTED=1
+      return 0
+    fi
+    if ! fcm_wifi_5228_reachable; then
+      LAST_FCM_SKIP_UNREACH=1
+      LAST_FCM_CONNECTED=1
+      log_ev "WARN" "FCM stuck on cellular, but Wi-Fi cannot reach mtalk.google.com:5228; keeping cellular socket"
+      return 0
+    fi
+    local wlan_ips="" pairs="" pair="" lport="" lip="" raw_ip="" fam_flag="" src_expr="" is_wlan=0 wip=""
+    wlan_ips=$(ip -o addr show dev wlan0 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
+    if command -v ss >/dev/null 2>&1; then
+      pairs=$(ss -H -n -t -p 2>/dev/null | awk '$1=="ESTAB" && $5 ~ /:(5228|5229|5230)$/ && /gms/ { print $4 }')
+      for pair in $pairs; do
+        lport="${pair##*:}"
+        lip="${pair%:*}"
+        case "$lport" in ''|*[!0-9]*) continue ;; esac
+        raw_ip="${lip#\[}"
+        raw_ip="${raw_ip%\]}"
+        raw_ip="${raw_ip#::ffff:}"
+        is_wlan=0
+        for wip in $wlan_ips; do
+          if [ "$raw_ip" = "$wip" ]; then
+            is_wlan=1
+            break
+          fi
+        done
+        [ "$is_wlan" = "1" ] && continue
+        case "$lip" in
+          *.*.*.*)
+            case "$lip" in
+              *:*) raw_lip="${lip#\[}"; raw_lip="${raw_lip%\]}"; src_expr="[$raw_lip]"; fam_flag="-6" ;;
+              *) src_expr="$lip"; fam_flag="-4" ;;
+            esac
+            ;;
+          *:*)
+            raw_lip="${lip#\[}"; raw_lip="${raw_lip%\]}"; src_expr="[$raw_lip]"; fam_flag="-6"
+            ;;
+          *) continue ;;
+        esac
+        ss -H -K -t "$fam_flag" -n src "$src_expr" sport = ":$lport" </dev/null >/dev/null 2>&1 9>&-
+      done
+    fi
+    am broadcast -p com.google.android.gms -a com.google.android.intent.action.MCS_HEARTBEAT </dev/null >/dev/null 2>&1 9>&-
+    am broadcast -p com.google.android.gms -a com.google.android.gms.gcm.ACTION_HEARTBEAT_NOW </dev/null >/dev/null 2>&1 9>&-
+    sleep 1
+    am broadcast -p com.google.android.gms -a com.google.android.intent.action.MCS_HEARTBEAT </dev/null >/dev/null 2>&1 9>&-
+    am broadcast -p com.google.android.gms -a com.google.android.gms.gcm.ACTION_HEARTBEAT_NOW </dev/null >/dev/null 2>&1 9>&-
+    local mi=0
+    while [ "$mi" -lt 15 ]; do
+      sleep 1
+      sock=$(ss -H -n -t -p 2>/dev/null | awk '$1=="ESTAB" && $5 ~ /:(5228|5229|5230)$/ && /gms/ { print $5; exit }')
+      if [ -n "$sock" ] && ! fcm_is_stuck_on_cell; then
+        LAST_FCM_MIGRATED=1
+        LAST_FCM_CONNECTED=1
+        log_ev "REPAIR" "FCM migrated from cellular to Wi-Fi ($sock)"
+        return 0
+      fi
+      mi=$(( mi + 1 ))
+    done
+    LAST_FCM_WOKE=1
+    sock=$(ss -H -n -t -p 2>/dev/null | awk '$1=="ESTAB" && $5 ~ /:(5228|5229|5230)$/ && /gms/ { print $5; exit }')
+    if [ -n "$sock" ]; then
+      LAST_FCM_CONNECTED=1
+    else
+      LAST_FCM_CONNECTED=0
+    fi
+    log_ev "REPAIR" "FCM cellular->Wi-Fi wake attempted (connected=$LAST_FCM_CONNECTED, sock=${sock:-none})"
     return 0
   fi
 
