@@ -1,6 +1,6 @@
 id=rmg_memtonic
 name=RMG MemTonic 内存与异常守护
-version=v2.0.14
-versionCode=84
+version=v2.0.15
+versionCode=85
 author=deanc
-description=RMG MemTonic 内存守护 (v2.0.14)｜自耗CPU降90%+PerfHAL游标推进与息屏零扫+护盾全0-fork+相机2-tick防抖+Android16息屏GPS修复+按需内核老化提示｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数
+description=RMG MemTonic 内存守护 (v2.0.15)｜0-fork FIFO休眠+PerfHAL --pid极速过滤与待重建短路+Dropbox过滤假崩溃+64-TID批量renice+息屏告警自动消退｜边界:不杀进程/不冻结/保留纯内存zram/不持久内核参数

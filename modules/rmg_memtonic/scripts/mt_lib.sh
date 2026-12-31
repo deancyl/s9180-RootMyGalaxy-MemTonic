@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.14)
-MT_VERSION="v2.0.14"
+# mt_lib.sh —— RMG MemTonic 公共函数库 (v2.0.15)
+MT_VERSION="v2.0.15"
 
 # v2.0.2: 规范路径解析——被 . (source) 调用时 $0 常为 sh 或 /system/bin/sh，
 # 严禁盲信 ${0%/*} 导致 MODDIR 退化为 /system/bin！
@@ -127,16 +127,20 @@ logx() {
 log() { logx I "$*"; }
 avail_kb() { awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null; }
 
-sysfs_int_read() {
-  _sir_v=""
+sysfs_int_read_fast() {
+  _SIR_OUT=""
   case "$1" in
-    /proc/sys/*) [ -r "$1" ] && _sir_v=$(cat "$1" 2>/dev/null) ;;
-    *) [ -r "$1" ] && IFS= read -r _sir_v < "$1" 2>/dev/null ;;
+    /proc/sys/*) [ -r "$1" ] && _SIR_OUT=$(cat "$1" 2>/dev/null) ;;
+    *) [ -r "$1" ] && IFS= read -r _SIR_OUT < "$1" 2>/dev/null ;;
   esac
-  case "$_sir_v" in
-    ''|*[!0-9-]*) echo "${2:-0}" ;;
-    *) echo "$_sir_v" ;;
+  case "$_SIR_OUT" in
+    ''|*[!0-9-]*) _SIR_OUT="${2:-0}" ;;
   esac
+}
+
+sysfs_int_read() {
+  sysfs_int_read_fast "$1" "${2:-0}"
+  echo "$_SIR_OUT"
 }
 
 psi_val() {
@@ -171,6 +175,61 @@ pid_starttime_fast() {
   set -- $_psf_after
   _PSF_OUT=${20}
   [ -n "$_PSF_OUT" ]
+}
+
+# v2.0.15: 纯 0-fork mksh FIFO 休眠（消除外部 /system/bin/sleep fork；rc<128 自动回落外部 sleep 防忙等）
+_MT_SLEEP_FD=0
+_MT_SLEEP_FIFO=""
+mt_sleep_init() {
+  _msi_f=$1
+  [ -n "$_msi_f" ] || return 1
+  rm -f "$_msi_f" 2>/dev/null
+  if mkfifo "$_msi_f" 2>/dev/null; then
+    chmod 600 "$_msi_f" 2>/dev/null
+    if exec 8<>"$_msi_f" 2>/dev/null; then
+      _MT_SLEEP_FD=1
+      _MT_SLEEP_FIFO="$_msi_f"
+      return 0
+    fi
+    rm -f "$_msi_f" 2>/dev/null
+  fi
+  _MT_SLEEP_FD=0
+  _MT_SLEEP_FIFO=""
+  return 1
+}
+
+mt_sleep() {
+  _ms_s=$1
+  if [ "${_MT_SLEEP_FD:-0}" -eq 1 ]; then
+    read -t "$_ms_s" _ms_d <&8 2>/dev/null
+    _ms_rc=$?
+    [ "$_ms_rc" -ge 128 ] && return 0
+  fi
+  sleep "$_ms_s"
+}
+
+mt_sleep_close() {
+  if [ "${_MT_SLEEP_FD:-0}" -eq 1 ]; then
+    exec 8<&- 2>/dev/null
+    _MT_SLEEP_FD=0
+  fi
+  [ -n "$_MT_SLEEP_FIFO" ] && rm -f "$_MT_SLEEP_FIFO" 2>/dev/null
+  _MT_SLEEP_FIFO=""
+}
+
+flag_is_fresh() {
+  _fif_f=$1; _fif_ttl=${2:-86400}
+  [ -f "$_fif_f" ] || return 1
+  _fif_mt=$(stat -c %Y "$_fif_f" 2>/dev/null)
+  _fif_now=$(date +%s 2>/dev/null)
+  case "$_fif_mt:$_fif_now" in
+    *:[!0-9]*|[!0-9]*:*|:*|*:) return 0 ;;
+  esac
+  if [ "$_fif_now" -ge "$_fif_mt" ] && [ $((_fif_now - _fif_mt)) -gt "$_fif_ttl" ]; then
+    rm -f "$_fif_f" 2>/dev/null
+    return 1
+  fi
+  return 0
 }
 
 write_pidfile_st() {
@@ -336,9 +395,19 @@ is_app_uid() {
   return 1
 }
 
-nice_of() {
+nice_of_fast() {
+  _NF_OUT=""
   [ -r "/proc/$1/stat" ] || return 1
-  awk '{sub(/^[0-9]+ \(.*\) /,""); print $17}' "/proc/$1/stat" 2>/dev/null
+  IFS= read -r _nf_line < "/proc/$1/stat" 2>/dev/null || return 1
+  _nf_after=${_nf_line##*) }
+  set -- $_nf_after
+  _NF_OUT=${17}
+  case "$_NF_OUT" in ''|*[!0-9-]*) _NF_OUT=""; return 1;; esac
+  return 0
+}
+
+nice_of() {
+  nice_of_fast "$1" && echo "$_NF_OUT"
 }
 
 in_whitelist() {
@@ -465,6 +534,7 @@ capture_incident() {
   _ts=$(date '+%Y%m%d_%H%M%S')
   _inc_file="$RUN/incident-${_ts}_$$.log"
   (
+    exec 8<&- 2>/dev/null
     echo "$$" > "$INCIDENT_LOCK/pid" 2>/dev/null
     trap 'rm -rf "$INCIDENT_LOCK" 2>/dev/null' EXIT INT TERM
     echo "=== INCIDENT SNAPSHOT: $_ts reason=$_ci_reason ==="
@@ -489,27 +559,58 @@ check_root_liveness() {
 renice_tree() {
   _rp=$1; _rn=$2; _rpkg=$3; _rec=$4
   [ -d "/proc/$_rp/task" ] || return 0
+  _rt_b0=""; _rt_b0_n=0; _rt_b0_rec=""
   for _t in /proc/$_rp/task/*; do
     _tid=${_t##*/}; case "$_tid" in ''|*[!0-9]*) continue;; esac
-    _orig=$(nice_of "$_tid"); case "$_orig" in ''|*[!0-9-]*) continue;; esac
+    nice_of_fast "$_tid" || continue
+    _orig=$_NF_OUT
     [ "$_orig" -lt 0 ] && [ "$_rn" -gt 0 ] && continue
     [ "$_orig" = "$_rn" ] && continue
-    if renice -n $((_rn - _orig)) -p "$_tid" >/dev/null 2>&1; then
-      [ "$_rec" = "1" ] && echo "$_tid $_orig $_rn $_rpkg" >> "$RLST" 2>/dev/null
+    if [ "$_orig" -eq 0 ]; then
+      _rt_b0="${_rt_b0} $_tid"
+      _rt_b0_n=$((_rt_b0_n + 1))
+      [ "$_rec" = "1" ] && _rt_b0_rec="${_rt_b0_rec}${_tid} 0 ${_rn} ${_rpkg}
+"
+      if [ "$_rt_b0_n" -ge 64 ]; then
+        renice -n "$_rn" -p $_rt_b0 >/dev/null 2>&1
+        [ "$_rec" = "1" ] && [ -n "$_rt_b0_rec" ] && printf '%s' "$_rt_b0_rec" >> "$RLST" 2>/dev/null
+        _rt_b0=""; _rt_b0_n=0; _rt_b0_rec=""
+      fi
+    else
+      if renice -n $((_rn - _orig)) -p "$_tid" >/dev/null 2>&1; then
+        [ "$_rec" = "1" ] && echo "$_tid $_orig $_rn $_rpkg" >> "$RLST" 2>/dev/null
+      fi
     fi
   done
+  if [ "$_rt_b0_n" -gt 0 ]; then
+    renice -n "$_rn" -p $_rt_b0 >/dev/null 2>&1
+    [ "$_rec" = "1" ] && [ -n "$_rt_b0_rec" ] && printf '%s' "$_rt_b0_rec" >> "$RLST" 2>/dev/null
+  fi
 }
 
 storm_restore_pending() {
   [ -s "$RLST" ] || return 0
   _restored=0
+  _sr_bd=""; _sr_bp=""; _sr_bn=0
   while read -r _rtid _rorig _rcur _rpkg; do
     case "$_rtid" in ''|*[!0-9]*) continue;; esac
+    case "$_rorig" in ''|*[!0-9-]*) continue;; esac
     [ -d "/proc/$_rtid" ] || continue
-    _c=$(nice_of "$_rtid"); case "$_c" in ''|*[!0-9-]*) continue;; esac
+    nice_of_fast "$_rtid" || continue
+    _c=$_NF_OUT
     [ "$_c" = "$_rorig" ] && continue
-    renice -n $((_rorig - _c)) -p "$_rtid" >/dev/null 2>&1 && _restored=$((_restored+1))
+    _d=$((_rorig - _c))
+    if [ "$_sr_bn" -gt 0 ] && { [ "$_d" != "$_sr_bd" ] || [ "$_sr_bn" -ge 64 ]; }; then
+      renice -n "$_sr_bd" -p $_sr_bp >/dev/null 2>&1 && _restored=$((_restored + _sr_bn))
+      _sr_bd=""; _sr_bp=""; _sr_bn=0
+    fi
+    _sr_bd=$_d
+    _sr_bp="${_sr_bp} $_rtid"
+    _sr_bn=$((_sr_bn + 1))
   done < "$RLST"
+  if [ "$_sr_bn" -gt 0 ]; then
+    renice -n "$_sr_bd" -p $_sr_bp >/dev/null 2>&1 && _restored=$((_restored + _sr_bn))
+  fi
   rm -f "$RLST" 2>/dev/null
   [ "$_restored" -gt 0 ] && logx A "act=storm_restore ctx=$1 count=$_restored msg=风暴期降权线程已批量还原"
 }
@@ -565,9 +666,14 @@ camera_guard_restore() {
 ss_get_pss_kb() {
   [ -r "/proc/$1/smaps" ] || return 1
   awk '
-    /^[0-9a-f]+-[0-9a-f]+ / { in_j = ($0 ~ /\[anon:dalvik-(main space|.*large object space|non moving space|zygote space)\]/) }
-    in_j && /^Pss:/ { p += $2 }
-    in_j && /^SwapPss:/ { s += $2 }
+    $2 == "rw-p" || $2 == "r--p" || $2 == "r-xp" || $2 == "---p" || $2 == "rw-s" || $2 == "r--s" {
+      in_j = (index($0, "[anon:dalvik-") > 0 && ($0 ~ /\[anon:dalvik-(main space|.*large object space|non moving space|zygote space)\]/))
+      next
+    }
+    in_j {
+      if ($1 == "Pss:") p += $2
+      else if ($1 == "SwapPss:") s += $2
+    }
     END { print p + s + 0 }
   ' "/proc/$1/smaps" 2>/dev/null
 }
@@ -766,6 +872,7 @@ mem_blackbox() {
   _ts=$(date '+%Y%m%d_%H%M%S')
   _bb="$RUN/blackbox-${_ts}.log"
   (
+    exec 8<&- 2>/dev/null
     echo "=== MEMORY CRISIS BLACKBOX: $_ts reason=$1 ==="
     echo "--- MEMINFO ---" && cat /proc/meminfo 2>/dev/null
     echo "--- PSI ---" && cat /proc/pressure/memory 2>/dev/null
@@ -834,8 +941,8 @@ collect_stats() {
   _st_btemp=$(sysfs_int_read /sys/class/power_supply/battery/temp NA)
   _st_bsiop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level NA)
   [ -f "$THERMAL_FLAG" ] && _st_thalert=1 || _st_thalert=0
-  [ -f "$IDLE_SPIN_FLAG" ] && _st_ispin=1 || _st_ispin=0
-  [ -f "$IDLE_GPS_FLAG" ] && _st_igps=1 || _st_igps=0
+  flag_is_fresh "$IDLE_SPIN_FLAG" 86400 && _st_ispin=1 || _st_ispin=0
+  flag_is_fresh "$IDLE_GPS_FLAG" 86400 && _st_igps=1 || _st_igps=0
   _st_svib=$(settings get system sync_vibration_with_notification 2>/dev/null)
   case "$_st_svib" in 0|1) ;; *) _st_svib=NA;; esac
   echo "state=$_st_state pid=${_st_pid:-NA} cam=$_st_cam shield=$_st_shield sc=$_st_sc storm=$_st_storm rogue=$_st_rogue compact=$_st_cmp rollback=$_st_rollback crash=$_st_crash ssheap=$_st_ssheap avail_kb=$(avail_kb) psi_s10=${P_S10:-NA} psi_f10=${P_F10:-NA} swap_total_kb=$_st_st swap_free_kb=$_st_sf cpu_psi_s10=${_st_cpsi:-NA} mglru_ttl=${_st_mglru:-NA} perfhal_pending=$_st_phpend fr9_extreme=$_st_fr9 perfhal_recycled=$_st_phrec cnss_diag_svc=$_st_cnss cnss_diag_keep=$_st_cnss_keep cpuctl_top=${_st_ctop:-NA} cpuctl_bg=${_st_cbg:-NA} vm_wmark=${_st_wmark:-NA} zram_wbl=${_st_zwbl:-NA} zram_wbl_keep=$_st_zwbl_keep zram_bd_mb=${_st_zbd_mb:-NA} zram_wb_mb=${_st_zwb_mb:-NA} batt_temp_dc=${_st_btemp:-NA} batt_siop=${_st_bsiop:-NA} thermal_alert=$_st_thalert drain=$_st_drain idle_spin_alert=$_st_ispin idle_gps_alert=$_st_igps sync_vib=$_st_svib"
@@ -1190,7 +1297,7 @@ restore_all_on_exit() {
   zram_wbl_restore                  2>/dev/null
   sync_vib_restore                  2>/dev/null
   rm -rf "$PERFHAL_LOCK" "$INCIDENT_LOCK" 2>/dev/null
-  rm -f "$ROGUE_LST" "$ROGUE_SNAP" "$ROGUE_TRACK" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" 2>/dev/null
+  rm -f "$ROGUE_LST" "$ROGUE_SNAP" "$ROGUE_TRACK" "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" "$PERFHAL_PENDING_FLAG" "$THERMAL_FLAG" "$IDLE_SPIN_FLAG" "$IDLE_GPS_FLAG" "$RUN/.mt_sleep.fifo" "$RUN/.fs_sleep.fifo" 2>/dev/null
   return 0
 }
 

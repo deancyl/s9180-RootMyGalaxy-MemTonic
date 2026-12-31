@@ -6,7 +6,7 @@ MODDIR=${0%/*}
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/rmg_memtonic"
 
 _MT_VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_MT_VER="${_MT_VER:-v2.0.14}"
+_MT_VER="${_MT_VER:-v2.0.15}"
 echo "=========================================="
 echo "  RMG MemTonic 内存与异常守护 ${_MT_VER}"
 echo "=========================================="
@@ -51,11 +51,14 @@ fi
 ss_pid=$(pidof system_server); ss_pid=${ss_pid%% *}
 if [ -n "$ss_pid" ]; then
   ss_heap=$(awk '
-    /^[0-9a-f]+-[0-9a-f]+ / {
-      in_j = ($0 ~ /\[anon:dalvik-(main space|.*large object space|non moving space|zygote space)\]/)
+    $2 == "rw-p" || $2 == "r--p" || $2 == "r-xp" || $2 == "---p" || $2 == "rw-s" || $2 == "r--s" {
+      in_j = (index($0, "[anon:dalvik-") > 0 && ($0 ~ /\[anon:dalvik-(main space|.*large object space|non moving space|zygote space)\]/))
+      next
     }
-    in_j && /^Pss:/ { p += $2 }
-    in_j && /^SwapPss:/ { s += $2 }
+    in_j {
+      if ($1 == "Pss:") p += $2
+      else if ($1 == "SwapPss:") s += $2
+    }
     END { print int((p + s + 0)/1024) }
   ' "/proc/$ss_pid/smaps" 2>/dev/null)
   echo "  * system_server Dalvik堆: ${ss_heap:-NA} MB (PID $ss_pid)"

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG MemTonic v2.0.14 —— KernelSU 热安装钩子
+# RMG MemTonic v2.0.15 —— KernelSU 热安装钩子
 # 由 ksud 在模块文件已就位后调用。此时旧守护仍在用旧代码运行，必须先清场再拉起；
 # stop 会还原全部 renice / cpuset 改动，不留残局。
 # 失败安全：任一步缺失或失败都不影响模块文件本身，下次 root 会话由 service.sh 兜底。
@@ -11,6 +11,9 @@ MODDIR=${0%/*}
 if [ ! -d "/data/adb/modules_update/rmg_memtonic" ]; then
   rm -f "$MODDIR/update" 2>/dev/null
 fi
+# 清理旧版本打包残留的 Windows 开发脚本与 tests/ 目录（不动 webroot/scripts/run 及 KSU 标准入口）
+rm -f "$MODDIR"/*.ps1 2>/dev/null
+rm -rf "$MODDIR/tests" 2>/dev/null
 if [ -d "$MODDIR/webroot" ]; then
   chmod 0755 "$MODDIR/webroot" 2>/dev/null
   chmod 0644 "$MODDIR/webroot"/* 2>/dev/null

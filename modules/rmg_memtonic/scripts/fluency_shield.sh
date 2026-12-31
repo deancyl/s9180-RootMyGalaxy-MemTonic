@@ -1,10 +1,9 @@
 #!/system/bin/sh
-# fluency_shield.sh —— RMG MemTonic v2.0.14 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
+# fluency_shield.sh —— RMG MemTonic v2.0.15 实时护盾 (Universal Camera Guard + 息屏PerfHAL秒修 + FR-9极高阈值开关 + Screenshot Sentinel)
 #
-# v2.0.14 极速省电重构：
-# 1. 热循环淘汰 alive_pidfile 的 grep+awk 双 fork，改为 0-fork /proc/$_main_pid 检查 + 60s 0-fork pid_starttime_fast 校验；
-# 2. 息屏空闲休眠由 25s 拉长至 60s（sleep 5 + sleep 55），仍保持锁屏 5s 内秒修 PerfHAL 与相机自动收尾；
-# 3. 相机护航改为 2-tick 防抖（_delta >= 10 连续 2 轮），过滤人脸解锁瞬态尖峰并移除 camera_guard_off 的高频 update_module_desc。
+# v2.0.15 极速省电重构：
+# 1. 采用 0-fork mksh FIFO 休眠(mt_sleep)，彻底消除每 5s 外部 /system/bin/sleep fork（亮屏自耗降至近乎 0）；
+# 2. 延续 v2.0.14 全 0-fork 存活检查 + 息屏 60s 休眠 + 相机 2-tick 防抖 + 0-fork nice_of。
 
 _fs_self_dir=${0%/*}
 [ "$_fs_self_dir" = "$0" ] && _fs_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -15,6 +14,7 @@ else
 fi
 write_pidfile_st "$RUN/fluencyshield.pid" "$$"
 taskset -p 0f $$ >/dev/null 2>&1
+mt_sleep_init "$RUN/.fs_sleep.fifo"
 logx E "event=fluency_shield_start ver=$MT_VERSION msg=UniversalCameraGuard+FR-9+ScreenshotSentinel"
 
 is_boosting=0
@@ -50,7 +50,7 @@ shield_fg_restore
 rm -f "$CAMERA_ACTIVE_FLAG" "$SCREENSHOT_ACTIVE_FLAG" "$RUN/screenshot_fg.bak" 2>/dev/null
 
 while true; do
-  sleep 5
+  mt_sleep 5
   IFS='. ' read -r _tick_ts _ < /proc/uptime 2>/dev/null
   case "$_tick_ts" in ''|*[!0-9]*) _tick_ts=$(date +%s);; esac
 
@@ -96,9 +96,9 @@ while true; do
     fi
   fi
 
-  # v2.0.14: 息屏深度短路休眠（0 fork，总节拍 5+55=60s，彻底切断息屏无效轮询）
+  # v2.0.15: 息屏深度短路休眠（0-fork FIFO，总节拍 5+55=60s，彻底切断息屏无效轮询与 sleep fork）
   if [ "$_idle_screen" -eq 1 ] && [ "$cam_state" -eq 0 ] && [ "$is_boosting" -eq 0 ] && [ ! -f "$SCREENSHOT_ACTIVE_FLAG" ]; then
-    sleep 55
+    mt_sleep 55
     continue
   fi
 
@@ -320,6 +320,7 @@ while true; do
 done
 
 # 退出清场
+mt_sleep_close
 shield_fg_restore
 if [ "$cam_state" -eq 1 ] && [ -n "$_cam_prov_pid" ]; then
   ionice -c 2 -n 4 -p "$_cam_prov_pid" 2>/dev/null

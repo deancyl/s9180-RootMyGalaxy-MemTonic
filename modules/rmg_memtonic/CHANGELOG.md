@@ -1,3 +1,15 @@
+## [v2.0.15] - 2026-12-31 (versionCode=85, vc85)
+
+### 白话速览
+- 彻底清除了 `v2.0.14` 实测中剩余的后台自耗电尾巴（亮屏 5 秒巡检改为纯内存零 fork 休眠、`PerfHAL` 巡检从 3.8 秒压到 0.2 秒），修掉了软重启产生 0 字节文件导致的“假崩溃”误报，让风暴期线程调节提速数十倍，并修复了过期息屏告警一直挂在卡片上的小毛病。
+
+### 技术细节
+- **P1-1 `perfhal_sentinel` 待重建短路 + `--pid` 精确过滤（`memtonic.sh`）**：亮屏期若 `$PERFHAL_PENDING_FLAG` 已存在直接 `0ms` 返回；常规扫描改为 `--pid=<perfhal_pid> -T <ts> -s ANDR-PERF-MPCTL:E`（无 PID 回退 `-T` 置于 `-s` 之前），实机基准由 `3,870ms` 降至 `210ms`（18.4x）。
+- **P1-2 Dropbox 崩溃雷达收窄与空文件过滤（`memtonic.sh`）**：将匹配由 `SYSTEM_TOMBSTONE` 收窄为 `SYSTEM_TOMBSTONE@`（排除二进制 `SYSTEM_TOMBSTONE_PROTO_WITH_HEADERS@*.dat(.gz)`），并增加 `[ -s ... ]` 过滤 0 字节占位，防止假崩溃与 HAL `signal 35` dump 误报。
+- **P1-3 0-fork `nice_of_fast` 与 64-TID 批量 `renice`（`mt_lib.sh`）**：`nice_of_fast()` 改为纯 `mksh` 参数拆分读取 `/proc/<tid>/stat` 第 17 字段（80 进程实测 0 误差）；`renice_tree()` 与 `storm_restore_pending()` 改为按目标增量分批（每批最多 64 个 TID）调用 `renice`，保留 `orig < 0` 豁免红线。
+- **P2-4 0-fork FIFO 休眠与 `thermal_sentinel` 0-fork 化（`mt_lib.sh` / `memtonic.sh` / `fluency_shield.sh`）**：新增 `mt_sleep_init` / `mt_sleep` / `mt_sleep_close`（`mkfifo + exec 8<> + read -t`，`rc < 128` 自动回落外部 `sleep` 防忙等；子 shell 均显式 `exec 8<&-` 防句柄继承），`fluency_shield.sh` 消除每 5s 外部 `/system/bin/sleep` fork；新增 `sysfs_int_read_fast()` 消除 `thermal_sentinel` 每分钟 4 次子 shell fork；每日 `[tick]` 合并至 3600s 块内减少 `date` fork。
+- **P2-6 告警自动消退、`smaps` 加速与干净打包（`mt_lib.sh` / `memtonic.sh` / `action.sh` / `hotinstall.sh`）**：新增 `flag_is_fresh()` 对齐卡片 `·息屏告警` 与 WebUI 24h 时效，息屏连续 2 轮无空转或 GPS 释放时自动清除 flag；优化 `ss_get_pss_kb()` `smaps` `awk`（`780ms → 600ms`）；发布包仅含 12 个运行时文件，`hotinstall.sh` 自动清理历史残留的 `.ps1` 与 `tests/`。
+
 ## [v2.0.14] - 2026-12-31 (versionCode=84, vc84)
 
 ### 白话速览

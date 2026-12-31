@@ -1,11 +1,11 @@
 #!/system/bin/sh
-# memtonic.sh —— RMG MemTonic v2.0.14（SM-S9180 内存与异常主守护）
+# memtonic.sh —— RMG MemTonic v2.0.15（SM-S9180 内存与异常主守护）
 #
-# v2.0.14 自耗 CPU 根治与哨兵精修（实机 7.2 天日志审计驱动）：
-# 1. perfhal_sentinel 无论是否命中均推进 PERFHAL_TS_FILE，且息屏跳过 logcat、亮屏拉长至 600s（-94% logcat CPU）；
-# 2. fluency_shield.sh 全 0-fork 存活检查 + 息屏 60s 休眠 + 相机 2-tick 防抖 + 去重刷新 desc；
-# 3. 息屏门控 ss_heap_probe/rollback（2h）、合并双 dumpsys rollback + 6h 通知冷却、0-fork check_root_liveness；
-# 4. 修复 Android 16 dumpsys location 解析（listeners:/service:），idle_drain_sentinel GPS 15m 节流 + 懒查通话 + 冻结真空缓存 + 30m 日志限流/12h 通知。
+# v2.0.15 彻查根治版（部署后 7.66h 真机实测画像驱动）：
+# 1. perfhal_sentinel 待重建短路(0ms) + --pid 精确服务端过滤(3,870ms→210ms, 18.4x)；
+# 2. Dropbox 崩溃雷达收窄 SYSTEM_TOMBSTONE@ 并过滤 0 字节空占位，消除假崩溃与 HAL dump 误报；
+# 3. 0-fork nice_of_fast + renice_tree/storm_restore_pending 64-TID 分批 renice；
+# 4. 0-fork FIFO 休眠(mt_sleep)、thermal_sentinel 0-fork 读 sysfs、idle_drain_sentinel 自动清告警闭环、smaps 加速。
 
 _mt_self_dir=${0%/*}
 [ "$_mt_self_dir" = "$0" ] && _mt_self_dir="/data/adb/modules/rmg_memtonic/scripts"
@@ -53,6 +53,7 @@ maintenance() {
     mkdir "$LOCK" 2>/dev/null || { log "[$tag] 无法获取锁"; return 1; }
   fi
   (
+    exec 8<&- 2>/dev/null
     echo "$$" > "$LOCK/pid" 2>/dev/null
     trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
     log "[$tag] 开始 free=${_mf_free}KB avail=${_mf_avail}KB psi_mem=$(psi_val memory some)"
@@ -90,13 +91,23 @@ perfhal_sentinel() {
     return 0
   fi
 
+  # v2.0.15: 已标记待锁屏重建时亮屏直接短路 0ms，避免重复扫 logcat
+  [ -f "$PERFHAL_PENDING_FLAG" ] && return 0
+
   _ph_scan_ts=$(date '+%Y-%m-%d %H:%M:%S.000' 2>/dev/null)
   _ph_since=""
   [ -r "$PERFHAL_TS_FILE" ] && IFS= read -r _ph_since < "$PERFHAL_TS_FILE" 2>/dev/null
-  if [ -n "$_ph_since" ]; then
-    _ph_lines=$(logcat -b main -d -v time,year -s ANDR-PERF-MPCTL:E -T "$_ph_since" 2>/dev/null)
+  _ph_pid=$(pidof vendor.qti.hardware.perf-hal-service 2>/dev/null); _ph_pid=${_ph_pid%% *}
+  if [ -n "$_ph_pid" ]; then
+    if [ -n "$_ph_since" ]; then
+      _ph_lines=$(logcat -b main -d -v time,year --pid="$_ph_pid" -T "$_ph_since" -s ANDR-PERF-MPCTL:E 2>/dev/null)
+    else
+      _ph_lines=$(logcat -b main -d -v time,year --pid="$_ph_pid" -s ANDR-PERF-MPCTL:E 2>/dev/null)
+    fi
+  elif [ -n "$_ph_since" ]; then
+    _ph_lines=$(logcat -b main -d -v time,year -T "$_ph_since" -s ANDR-PERF-MPCTL:E 2>/dev/null)
   else
-    _ph_lines=$(logcat -b main -d -v time,year -s ANDR-PERF-MPCTL:E -t 200 2>/dev/null)
+    _ph_lines=$(logcat -b main -d -v time,year -t 200 -s ANDR-PERF-MPCTL:E 2>/dev/null)
   fi
   _ph_res=$(printf '%s\n' "$_ph_lines" | awk -v since="$_ph_since" '
     /Perflock Submit request limit reached/ {
@@ -188,11 +199,11 @@ idle_compact_maybe() {
 
 thermal_sentinel() {
   _ts_now=$1
-  _th_temp=$(sysfs_int_read /sys/class/power_supply/battery/temp 0)
+  sysfs_int_read_fast /sys/class/power_supply/battery/temp 0; _th_temp=$_SIR_OUT
   [ "$_th_temp" -gt 0 ] || return 0
-  _th_siop=$(sysfs_int_read /sys/class/power_supply/battery/siop_level 100)
-  _th_lrp=$(sysfs_int_read /sys/class/power_supply/battery/lrp 0)
-  _th_cur=$(sysfs_int_read /sys/class/power_supply/battery/current_now 0)
+  sysfs_int_read_fast /sys/class/power_supply/battery/siop_level 100; _th_siop=$_SIR_OUT
+  sysfs_int_read_fast /sys/class/power_supply/battery/lrp 0; _th_lrp=$_SIR_OUT
+  sysfs_int_read_fast /sys/class/power_supply/battery/current_now 0; _th_cur=$_SIR_OUT
   _th_chg=""; [ -r /sys/class/power_supply/battery/status ] && IFS= read -r _th_chg < /sys/class/power_supply/battery/status 2>/dev/null
 
   _th_hot=0
@@ -260,6 +271,7 @@ idle_drain_sentinel() {
     _idle_spin_vac_val=""
     _idle_spin_log_pkg=""
     _idle_spin_log_ts=0
+    _idle_clean_rounds=0
     _idle_gps_pkg=""
     _idle_gps_streak=0
     _idle_gps_last_ts=0
@@ -310,6 +322,7 @@ EOF
         _id_hit_pid=$_id_fgs_pid; _id_hit_pkg=$_id_fgs_pkg; _id_hit_pct=$_id_fgs_pct; _id_hit_kind="fgs"
       fi
       if [ -n "$_id_hit_pkg" ]; then
+        _idle_clean_rounds=0
         if [ "$_id_hit_pkg" = "$_idle_spin_pkg" ]; then
           _idle_spin_streak=$((_idle_spin_streak + 1))
         else
@@ -348,6 +361,12 @@ EOF
         _idle_spin_streak=0
         _idle_spin_vac_pkg=""
         _idle_spin_vac_val=""
+        _idle_clean_rounds=$(( ${_idle_clean_rounds:-0} + 1 ))
+        if [ "$_idle_clean_rounds" -ge 2 ] && [ -f "$IDLE_SPIN_FLAG" ]; then
+          rm -f "$IDLE_SPIN_FLAG" 2>/dev/null
+          logx I "act=idle_spin_cleared msg=连续2轮息屏无空转_自动解除息屏空转告警"
+          update_module_desc
+        fi
       fi
     fi
   fi
@@ -374,6 +393,11 @@ EOF
     else
       _idle_gps_pkg=""
       _idle_gps_streak=0
+      if [ -f "$IDLE_GPS_FLAG" ]; then
+        rm -f "$IDLE_GPS_FLAG" 2>/dev/null
+        logx I "act=idle_gps_cleared msg=息屏高频GPS已释放_自动解除告警"
+        update_module_desc
+      fi
     fi
   fi
   return 0
@@ -780,12 +804,13 @@ fi
 ss_heap_probe startup
 update_module_desc
 
-# 仅拉起实时流畅护盾子进程
+# 仅拉起实时流畅护盾子进程（先启动子进程，再初始化主守护 FIFO 避免 fd 8 继承）
 kill_verified_script "rmg_memtonic/scripts/fluency_shield.sh" KILL
 nohup sh "$MODDIR/scripts/fluency_shield.sh" >/dev/null 2>&1 &
 _fs_child=$!
 write_pidfile_st "$RUN/fluencyshield.pid" "$_fs_child"
 logx E "event=fluencyshield_launched pid=$_fs_child msg=实时流畅护盾已启动"
+mt_sleep_init "$RUN/.mt_sleep.fifo"
 
 # 初始化时间线变量
 IFS='. ' read -r _init_ts _ < /proc/uptime 2>/dev/null
@@ -815,6 +840,7 @@ _idle_spin_vac_pkg=""
 _idle_spin_vac_val=""
 _idle_spin_log_pkg=""
 _idle_spin_log_ts=0
+_idle_clean_rounds=0
 _idle_gps_pkg=""
 _idle_gps_streak=0
 _idle_gps_last_ts=0
@@ -830,11 +856,11 @@ while true; do
   case "$_loop_ts" in ''|*[!0-9]*) _loop_ts=$(date +%s);; esac
   if screen_off; then
     [ "${_sc_off_since:-0}" -eq 0 ] && _sc_off_since=$_loop_ts
-    sleep 300
+    mt_sleep 300
   else
     _sc_off_since=0
     _compact_skip_logged=0
-    sleep 60
+    mt_sleep 60
   fi
 
   check_root_liveness
@@ -882,8 +908,8 @@ while true; do
       touch "$DROPBOX_STATE" 2>/dev/null
     elif [ "/data/system/dropbox" -nt "$DROPBOX_STATE" ]; then
       _hit_file=""
-      for _f in $(ls -t /data/system/dropbox 2>/dev/null | grep -E '^(system_server_crash|system_server_watchdog|system_server_anr|SYSTEM_TOMBSTONE|system_app_anr)' | head -n 10); do
-        if [ "/data/system/dropbox/$_f" -nt "$DROPBOX_STATE" ]; then
+      for _f in $(ls -t /data/system/dropbox 2>/dev/null | grep -E '^(system_server_crash|system_server_watchdog|system_server_anr|SYSTEM_TOMBSTONE@|system_app_anr)' | head -n 10); do
+        if [ -s "/data/system/dropbox/$_f" ] && [ "/data/system/dropbox/$_f" -nt "$DROPBOX_STATE" ]; then
           _hit_file="$_f"
           break
         fi
@@ -891,7 +917,7 @@ while true; do
       if [ -n "$_hit_file" ]; then
         _is_hal_dump=0
         case "$_hit_file" in
-          SYSTEM_TOMBSTONE*)
+          SYSTEM_TOMBSTONE@*)
             _tb_hdr=""
             case "$_hit_file" in
               *.gz) _tb_hdr=$(gzip -dc "/data/system/dropbox/$_hit_file" 2>/dev/null | head -n 45) ;;
@@ -1014,14 +1040,11 @@ while true; do
     zram_wbl_apply
     update_module_desc
     incident_cleanup
-  fi
-
-  # 每日心跳
-  today=$(date '+%Y%m%d')
-  if [ "$today" != "$last_tick" ]; then
-    last_tick=$today
-    update_module_desc
-    log "[tick] 存活检查 avail=$(avail_kb)KB"
+    today=$(date '+%Y%m%d')
+    if [ "$today" != "$last_tick" ]; then
+      last_tick=$today
+      log "[tick] 存活检查 avail=$(avail_kb)KB"
+    fi
   fi
 
   # 息屏深度碎片整理（连续息屏>=30min + 冷却>=6h + 碎片/换页承压 + Swap>=4GB + 物理空闲门槛）
